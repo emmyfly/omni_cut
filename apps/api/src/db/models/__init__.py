@@ -9,6 +9,14 @@ from apps.api.src.db.models.payment import PaymentTransaction
 from apps.api.src.db.models.template import VideoTemplate
 from apps.api.src.db.models.brand import BrandProfile
 from apps.api.src.db.models.usage import UsageRecord
+from apps.api.src.db.models.ai_generation import (
+    AIVideoGeneration,
+    GenerationStatus,
+    GenerationMode,
+    VALID_STATE_TRANSITIONS,
+    TERMINAL_STATES,
+    InvalidStateTransitionError,
+)
 
 __all__ = [
     "User",
@@ -22,4 +30,10 @@ __all__ = [
     "VideoTemplate",
     "BrandProfile",
     "UsageRecord",
+    "AIVideoGeneration",
+    "GenerationStatus",
+    "GenerationMode",
+    "VALID_STATE_TRANSITIONS",
+    "TERMINAL_STATES",
+    "InvalidStateTransitionError",
 ]

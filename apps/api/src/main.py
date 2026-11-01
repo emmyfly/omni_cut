@@ -1,5 +1,7 @@
+import json
 import logging
 from contextlib import asynccontextmanager
+from typing import Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -17,15 +19,47 @@ from apps.api.src.api.v1.branding import router as branding_router
 from apps.api.src.api.v1.usage import router as usage_router
 from apps.api.src.api.v1.localization import router as localization_router
 from apps.api.src.api.v1.observability import router as observability_router
+from apps.api.src.api.v1.ai_video import router as ai_video_router
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+
+class JsonFormatter(logging.Formatter):
+    """Structured JSON formatter for production and staging observability."""
+    def format(self, record: logging.LogRecord) -> str:
+        log_obj = {
+            "timestamp": self.formatTime(record, self.datefmt),
+            "level": record.levelname,
+            "name": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            log_obj["exception"] = self.formatException(record.exc_info)
+        return json.dumps(log_obj)
+
+
+def configure_logging():
+    log_level = getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO)
+    handler = logging.StreamHandler()
+    if settings.LOG_FORMAT.lower() == "json":
+        formatter = JsonFormatter(datefmt="%Y-%m-%dT%H:%M:%SZ")
+    else:
+        formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    handler.setFormatter(formatter)
+    
+    root_logger = logging.getLogger()
+    root_logger.setLevel(log_level)
+    for h in list(root_logger.handlers):
+        root_logger.removeHandler(h)
+    root_logger.addHandler(handler)
+
+
+configure_logging()
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Enforce production configuration validation
-    settings.validate_production_config()
+    settings.validate_production_config(strict_checks=(settings.ENVIRONMENT == "production"))
     logger.info(f"Initializing OmniCut ({settings.ENVIRONMENT} mode)...")
     await init_db()
     logger.info("OmniCut API Server startup completed.")
@@ -33,11 +67,16 @@ async def lifespan(app: FastAPI):
     logger.info("OmniCut API Server shutdown.")
 
 
+# In production without debug, interactive API docs can be disabled for reduced attack surface
+docs_url = settings.DOCS_URL if (settings.ENVIRONMENT != "production" or settings.DEBUG) else None
+redoc_url = settings.REDOC_URL if (settings.ENVIRONMENT != "production" or settings.DEBUG) else None
+openapi_url = settings.OPENAPI_URL if (settings.ENVIRONMENT != "production" or settings.DEBUG) else None
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    openapi_url=f"{settings.API_V1_STR}/openapi.json",
-    docs_url=f"{settings.API_V1_STR}/docs",
-    redoc_url=f"{settings.API_V1_STR}/redoc",
+    openapi_url=openapi_url,
+    docs_url=docs_url,
+    redoc_url=redoc_url,
     lifespan=lifespan
 )
 
@@ -45,7 +84,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
+    allow_credentials=settings.CORS_ALLOW_CREDENTIALS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -63,6 +102,7 @@ app.include_router(branding_router, prefix=settings.API_V1_STR)
 app.include_router(usage_router, prefix=settings.API_V1_STR)
 app.include_router(localization_router, prefix=settings.API_V1_STR)
 app.include_router(observability_router, prefix=settings.API_V1_STR)
+app.include_router(ai_video_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health", tags=["Health"])
@@ -78,6 +118,5 @@ async def health_check():
 async def root():
     return {
         "message": f"Welcome to {settings.PROJECT_NAME} API",
-        "documentation": f"{settings.API_V1_STR}/docs"
+        "documentation": f"{settings.API_V1_STR}/docs" if docs_url else "Disabled in production"
     }
-

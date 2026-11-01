@@ -10,11 +10,15 @@ from sqlalchemy import select, and_
 
 from apps.api.src.db.models.job import Job
 from apps.api.src.db.models.export import Export
+try:
+    from apps.worker.src.config import worker_settings
+    MAX_CONCURRENT_RENDERS = worker_settings.WORKER_CONCURRENCY
+except Exception:
+    MAX_CONCURRENT_RENDERS = int(os.getenv("WORKER_CONCURRENCY", os.getenv("MAX_CONCURRENT_RENDERS", "2")))
 
 logger = logging.getLogger(__name__)
 
 # Configurable worker concurrency limits (default 2 concurrent render jobs)
-MAX_CONCURRENT_RENDERS = int(os.getenv("MAX_CONCURRENT_RENDERS", "2"))
 _render_semaphore = asyncio.Semaphore(MAX_CONCURRENT_RENDERS)
 _active_renders: int = 0
 

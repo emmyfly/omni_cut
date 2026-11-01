@@ -1,4 +1,12 @@
 import { Project, TimelineData, Asset } from "../types/timeline";
+import {
+  AIVideoGeneration,
+  AIVideoQuota,
+  AIVideoJobList,
+  TextToVideoPayload,
+  ImageToVideoPayload,
+  AIVideoCancelResponse
+} from "../types/ai_video";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
@@ -936,6 +944,157 @@ export async function fetchLocaleTranslations(locale: string): Promise<any> {
 export async function getAssetUploadStatus(assetId: string): Promise<any> {
   const res = await fetch(`${API_BASE}/assets/${assetId}/upload-status`, { cache: "no-store" });
   if (!res.ok) throw new Error("Failed to fetch asset upload status");
+  return res.json();
+}
+
+// ── AI Video Studio API Methods ─────────────────────────────────────────────
+
+export async function submitTextToVideo(payload: TextToVideoPayload): Promise<AIVideoGeneration> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}/ai-video/generate`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const message = err.detail || `Video generation failed with status ${res.status}`;
+    const errorObj = new Error(message) as Error & { status?: number };
+    errorObj.status = res.status;
+    throw errorObj;
+  }
+  return res.json();
+}
+
+export async function submitImageToVideo(payload: ImageToVideoPayload): Promise<AIVideoGeneration> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}/ai-video/generate-from-image`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const message = err.detail || `Image-to-video generation failed with status ${res.status}`;
+    const errorObj = new Error(message) as Error & { status?: number };
+    errorObj.status = res.status;
+    throw errorObj;
+  }
+  return res.json();
+}
+
+export async function getAIVideoJob(generationId: string): Promise<AIVideoGeneration> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}/ai-video/jobs/${generationId}`, {
+    headers,
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const message = err.detail || `Failed to fetch generation job ${generationId}`;
+    const errorObj = new Error(message) as Error & { status?: number };
+    errorObj.status = res.status;
+    throw errorObj;
+  }
+  return res.json();
+}
+
+export async function listAIVideoJobs(params?: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+}): Promise<AIVideoJobList> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const queryParams = new URLSearchParams();
+  if (params?.limit !== undefined) queryParams.set("limit", params.limit.toString());
+  if (params?.offset !== undefined) queryParams.set("offset", params.offset.toString());
+  if (params?.status) queryParams.set("status", params.status);
+
+  const url = `${API_BASE}/ai-video/jobs${queryParams.toString() ? `?${queryParams.toString()}` : ""}`;
+  const res = await fetch(url, { headers, cache: "no-store" });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const message = err.detail || "Failed to list AI video generation jobs";
+    const errorObj = new Error(message) as Error & { status?: number };
+    errorObj.status = res.status;
+    throw errorObj;
+  }
+  return res.json();
+}
+
+export async function cancelAIVideoJob(generationId: string): Promise<AIVideoCancelResponse> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}/ai-video/jobs/${generationId}/cancel`, {
+    method: "POST",
+    headers,
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const message = err.detail || `Failed to cancel generation job ${generationId}`;
+    const errorObj = new Error(message) as Error & { status?: number };
+    errorObj.status = res.status;
+    throw errorObj;
+  }
+  return res.json();
+}
+
+export async function getAIVideoQuota(): Promise<AIVideoQuota> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}/ai-video/quota`, {
+    headers,
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const message = err.detail || "Failed to fetch AI video quota";
+    const errorObj = new Error(message) as Error & { status?: number };
+    errorObj.status = res.status;
+    throw errorObj;
+  }
+  return res.json();
+}
+
+export async function saveAIVideoToLibrary(generationId: string): Promise<Asset> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}/ai-video/jobs/${generationId}/save-to-library`, {
+    method: "POST",
+    headers,
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const message = err.detail || "Failed to save AI video to media library";
+    const errorObj = new Error(message) as Error & { status?: number };
+    errorObj.status = res.status;
+    throw errorObj;
+  }
   return res.json();
 }
 

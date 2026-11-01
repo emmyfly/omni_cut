@@ -676,6 +676,15 @@ export default function VideoEditorPage() {
             )}
           </button>
 
+          <Link
+            href="/studio"
+            className="flex items-center gap-1.5 px-3 py-1.5 border border-indigo-500/30 hover:border-indigo-400 bg-indigo-950/30 text-indigo-300 hover:text-white rounded-lg text-xs font-semibold transition-all"
+            title="Open OmniCut AI Video Studio"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+            <span>AI Studio</span>
+          </Link>
+
           <button
             onClick={handleTriggerExport}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-lg text-xs font-bold shadow-md shadow-indigo-600/20 transition-all hover:scale-[1.02]"

@@ -1,0 +1,123 @@
+# ==============================================================================
+# OmniCut Platform - Render Blueprint Deployment Specification (render.yaml)
+# Declares fully-managed PostgreSQL, Redis, FastAPI backend, and Celery workers
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. OmniCut FastAPI Backend Web Service
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: omnicut-api
+    runtime: docker
+    dockerfilePath: docker/Dockerfile.api
+    dockerContext: .
+    region: frankfurt # Low latency to Europe and Africa
+    plan: standard
+    numInstances: 1
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: REQUIRE_AUTH
+        value: "true"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "1440"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: omnicut-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: omnicut-redis
+          property: connectionString
+      - key: ENABLE_CELERY
+        value: "true"
+      - key: USE_LOCAL_STORAGE_FALLBACK
+        value: "false"
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        value: omnicut-production-media
+      - key: S3_REGION
+        value: auto
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-1.5-pro
+      - key: PAYMENT_WEBHOOK_SECRET
+        generateValue: true
+      - key: FRONTEND_URL
+        value: https://app.omnicut.africa
+      - key: CORS_ORIGINS
+        value: https://app.omnicut.africa,https://omnicut.africa
+
+  # ----------------------------------------------------------------------------
+  # 2. OmniCut Celery Background Render Worker
+  # ----------------------------------------------------------------------------
+  - type: worker
+    name: omnicut-render-worker
+    runtime: docker
+    dockerfilePath: docker/Dockerfile.worker
+    dockerContext: .
+    region: frankfurt
+    plan: standard
+    numInstances: 1
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: omnicut-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: omnicut-redis
+          property: connectionString
+      - key: WORKER_CONCURRENCY
+        value: "2"
+      - key: TASK_TIME_LIMIT
+        value: "1800"
+      - key: TASK_SOFT_TIME_LIMIT
+        value: "1500"
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        value: omnicut-production-media
+      - key: S3_REGION
+        value: auto
+      - key: USE_LOCAL_STORAGE_FALLBACK
+        value: "false"
+
+# ------------------------------------------------------------------------------
+# 3. Managed Datastores
+# ------------------------------------------------------------------------------
+databases:
+  - name: omnicut-postgres
+    databaseName: omnicut_prod
+    user: omnicut
+    region: frankfurt
+    plan: standard # PostgreSQL 16
+    postgresMajorVersion: 16
+
+# ------------------------------------------------------------------------------
+# 4. Managed Redis
+# ------------------------------------------------------------------------------
+# Note: Render Redis is provisioned via dashboard or redis service definition
+

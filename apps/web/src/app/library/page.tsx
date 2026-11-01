@@ -16,7 +16,8 @@ import {
   Film,
   Layers,
   X,
-  Plus
+  Plus,
+  Sparkles
 } from "lucide-react";
 
 import {
@@ -151,6 +152,14 @@ export default function MediaLibraryPage() {
               className="pl-8 pr-4 py-1.5 bg-[#121522] border border-[#202538] rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 w-48 md:w-64 transition-colors"
             />
           </div>
+
+          <Link
+            href="/studio"
+            className="flex items-center gap-1.5 px-3 py-1.5 border border-indigo-500/30 hover:border-indigo-400 bg-indigo-950/30 text-indigo-300 hover:text-white rounded-xl text-xs font-semibold transition-all"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+            <span>AI Video Studio</span>
+          </Link>
 
           <button
             onClick={loadLibrary}
@@ -296,17 +305,24 @@ export default function MediaLibraryPage() {
                     )}
 
                     {/* Status Pill */}
-                    <span
-                      className={`absolute top-2 left-2 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${
-                        asset.status === "ready"
-                          ? "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
-                          : asset.status === "processing"
-                          ? "bg-amber-950/80 text-amber-400 border border-amber-500/30 animate-pulse"
-                          : "bg-rose-950/80 text-rose-400 border border-rose-500/30"
-                      }`}
-                    >
-                      {asset.status}
-                    </span>
+                    <div className="absolute top-2 left-2 flex items-center gap-1">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${
+                          asset.status === "ready"
+                            ? "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
+                            : asset.status === "processing"
+                            ? "bg-amber-950/80 text-amber-400 border border-amber-500/30 animate-pulse"
+                            : "bg-rose-950/80 text-rose-400 border border-rose-500/30"
+                        }`}
+                      >
+                        {asset.status}
+                      </span>
+                      {asset.storage_key?.startsWith("mock://") && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-indigo-950/90 text-indigo-300 border border-indigo-500/40">
+                          Mock AI
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Metadata Card Footer */}
@@ -405,12 +421,26 @@ export default function MediaLibraryPage() {
 
             {/* Video Player */}
             <div className="aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 relative flex items-center justify-center">
-              <video
-                src={`/api/v1/assets/${selectedAsset.id}/preview`}
-                controls
-                autoPlay
-                className="w-full h-full object-contain"
-              />
+              {selectedAsset.storage_key?.startsWith("mock://") ? (
+                <div className="p-6 text-center space-y-2.5">
+                  <span className="px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 font-bold text-xs uppercase tracking-wider inline-block">
+                    Synthetic Mock Output
+                  </span>
+                  <p className="text-xs text-slate-300 max-w-sm mx-auto leading-relaxed">
+                    This video was generated via OmniCut AI Video Mock Provider during testing. Playback and download are disabled for mock:// URIs.
+                  </p>
+                  <code className="text-[10px] text-slate-500 block break-all font-mono bg-black/60 px-3 py-1.5 rounded-lg border border-slate-800">
+                    {selectedAsset.storage_key}
+                  </code>
+                </div>
+              ) : (
+                <video
+                  src={`/api/v1/assets/${selectedAsset.id}/preview`}
+                  controls
+                  autoPlay
+                  className="w-full h-full object-contain"
+                />
+              )}
             </div>
 
             {/* Technical Metadata Inspector */}

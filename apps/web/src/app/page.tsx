@@ -250,6 +250,14 @@ export default function Dashboard() {
           </button>
 
           <Link
+            href="/studio"
+            className="flex items-center gap-1.5 px-3 py-2 border border-indigo-500/30 hover:border-indigo-400 bg-indigo-950/30 text-indigo-200 hover:text-white rounded-xl text-xs font-semibold transition-all shadow-sm"
+          >
+            <Sparkles className="h-4 w-4 text-indigo-400" />
+            <span>AI Studio</span>
+          </Link>
+
+          <Link
             href="/library"
             className="flex items-center gap-1.5 px-3 py-2 border border-slate-800 hover:border-emerald-500/50 bg-[#121522] text-slate-300 hover:text-white rounded-xl text-xs font-semibold transition-all"
           >

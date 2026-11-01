@@ -1,0 +1,43 @@
+.git
+.gitignore
+.dockerignore
+.venv
+venv
+ENV
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.coverage
+htmlcov
+.mypy_cache
+.ruff_cache
+
+# Node / Next.js
+node_modules
+apps/web/node_modules
+apps/web/.next
+apps/web/out
+.vercel
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sql
+*.sql.gz
+*.db
+*.sqlite3
+
+# Storage and uploads
+storage_data
+/tmp/
+*.mp4
+*.mov
+*.wav
+*.mp3
+*.aac
+

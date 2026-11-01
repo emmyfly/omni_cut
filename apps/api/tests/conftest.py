@@ -12,7 +12,7 @@ from apps.api.src.core.config import settings
 settings.USE_LOCAL_STORAGE_FALLBACK = True
 settings.AI_PROVIDER = "mock"
 
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
+TEST_DB_URL = "sqlite+aiosqlite:///file:testdb_mem?mode=memory&cache=shared&uri=true"
 test_engine = create_async_engine(
     TEST_DB_URL,
     connect_args={"check_same_thread": False},

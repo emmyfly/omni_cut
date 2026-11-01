@@ -224,3 +224,4 @@ npm --prefix apps/web run build
 
 ## 📄 License
 Proprietary. All rights reserved © 2026 OmniCut Technologies.
+

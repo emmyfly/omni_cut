@@ -105,8 +105,17 @@ function BillingContent() {
           </div>
         </div>
 
-        {/* Currency Switcher (NGN / USD) */}
-        <div className="flex items-center gap-2 p-1 bg-[#131622] border border-[#202538] rounded-xl text-xs font-bold">
+        <div className="flex items-center gap-3">
+          <Link
+            href="/studio"
+            className="flex items-center gap-1.5 px-3 py-1.5 border border-indigo-500/30 hover:border-indigo-400 bg-indigo-950/30 text-indigo-300 hover:text-white rounded-xl text-xs font-semibold transition-all"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+            <span>AI Studio</span>
+          </Link>
+
+          {/* Currency Switcher (NGN / USD) */}
+          <div className="flex items-center gap-2 p-1 bg-[#131622] border border-[#202538] rounded-xl text-xs font-bold">
           <button
             onClick={() => setCurrency("NGN")}
             className={`px-3 py-1.5 rounded-lg transition-all ${
@@ -128,7 +137,8 @@ function BillingContent() {
             $ USD (Global)
           </button>
         </div>
-      </header>
+      </div>
+    </header>
 
       {/* Main Content */}
       <main className="flex-1 max-w-5xl w-full mx-auto p-6 md:p-10 space-y-10">

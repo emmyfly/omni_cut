@@ -1,0 +1,52 @@
+# ==============================================================================
+# OmniCut Production Background Worker Dockerfile
+# Standalone, secure container image for video rendering, ingestion & AI tasks
+# ==============================================================================
+
+FROM python:3.12-slim-bookworm AS base
+
+# Install system dependencies & FFmpeg with libass support for burnt-in subtitles
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libass-dev \
+    fonts-inter \
+    curl \
+    dumb-init \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create unprivileged application user
+RUN groupadd -g 1001 omnicut && \
+    useradd -u 1001 -g omnicut -m -s /bin/bash omnicut
+
+WORKDIR /app
+
+# Copy dependency specifications
+COPY apps/worker/requirements.txt /app/apps/worker/requirements.txt
+COPY apps/api/requirements.txt /app/apps/api/requirements.txt
+
+# Install Python dependencies
+RUN pip install --no-cache-dir -r /app/apps/worker/requirements.txt && \
+    pip install --no-cache-dir -r /app/apps/api/requirements.txt
+
+# Copy application source and timeline schemas
+COPY apps/ /app/apps/
+COPY packages/ /app/packages/
+
+# Set up local storage mount point and chunk upload workspace
+RUN mkdir -p /app/storage_data /tmp/omnicut_chunk_uploads && \
+    chown -R omnicut:omnicut /app /tmp/omnicut_chunk_uploads
+
+# Switch to unprivileged user
+USER omnicut
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    ENVIRONMENT=production
+
+# Celery Worker Healthcheck via inspect ping
+HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+    CMD python3 -c "from apps.worker.src.celery_app import celery_app; res = celery_app.control.ping(timeout=2.0); exit(0 if res else 1)" || exit 1
+
+ENTRYPOINT ["/usr/bin/dumb-init", "--"]
+CMD ["celery", "-A", "apps.worker.src.celery_app.celery_app", "worker", "--loglevel=info", "-Q", "ingest,render,analyze,video_gen", "--concurrency=2"]
+
