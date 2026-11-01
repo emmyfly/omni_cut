@@ -1,0 +1,197 @@
+import os
+import shutil
+import logging
+from abc import ABC, abstractmethod
+from typing import Dict, Any, Optional
+import boto3
+from botocore.config import Config
+from apps.api.src.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+class BaseStorageService(ABC):
+    @abstractmethod
+    async def generate_upload_url(self, key: str, content_type: str, expires_in: int = 3600) -> Dict[str, Any]:
+        """Generate a presigned upload URL or endpoint for direct client upload."""
+        pass
+
+    @abstractmethod
+    async def get_download_url(self, key: str, expires_in: int = 3600) -> str:
+        """Generate a presigned or public download URL for an asset."""
+        pass
+
+    @abstractmethod
+    async def save_file_bytes(self, key: str, data: bytes, content_type: Optional[str] = None) -> str:
+        """Save raw bytes directly to storage."""
+        pass
+
+    @abstractmethod
+    async def save_local_file(self, key: str, local_file_path: str, content_type: Optional[str] = None) -> str:
+        """Upload a file from local disk to object storage."""
+        pass
+
+    @abstractmethod
+    async def download_to_file(self, key: str, destination_path: str) -> str:
+        """Download an object from storage to local disk."""
+        pass
+
+    @abstractmethod
+    async def file_exists(self, key: str) -> bool:
+        """Check if an object exists."""
+        pass
+
+    @abstractmethod
+    async def delete_file(self, key: str) -> bool:
+        """Delete an object from storage."""
+        pass
+
+
+class S3StorageService(BaseStorageService):
+    def __init__(self):
+        self.bucket = settings.S3_BUCKET_NAME
+        self.endpoint_url = settings.S3_ENDPOINT_URL
+        self.client = boto3.client(
+            "s3",
+            endpoint_url=self.endpoint_url if self.endpoint_url else None,
+            aws_access_key_id=settings.S3_ACCESS_KEY,
+            aws_secret_access_key=settings.S3_SECRET_KEY,
+            region_name=settings.S3_REGION,
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"})
+        )
+        self._ensure_bucket_exists()
+
+    def _ensure_bucket_exists(self):
+        try:
+            self.client.head_bucket(Bucket=self.bucket)
+        except Exception:
+            try:
+                self.client.create_bucket(Bucket=self.bucket)
+                logger.info(f"Created S3 bucket: {self.bucket}")
+            except Exception as e:
+                logger.warning(f"Could not initialize S3 bucket {self.bucket}: {e}")
+
+    async def generate_upload_url(self, key: str, content_type: str, expires_in: int = 3600) -> Dict[str, Any]:
+        url = self.client.generate_presigned_url(
+            ClientMethod="put_object",
+            Params={
+                "Bucket": self.bucket,
+                "Key": key,
+                "ContentType": content_type
+            },
+            ExpiresIn=expires_in
+        )
+        return {"upload_url": url, "method": "PUT", "key": key}
+
+    async def get_download_url(self, key: str, expires_in: int = 3600) -> str:
+        return self.client.generate_presigned_url(
+            ClientMethod="get_object",
+            Params={"Bucket": self.bucket, "Key": key},
+            ExpiresIn=expires_in
+        )
+
+    async def save_file_bytes(self, key: str, data: bytes, content_type: Optional[str] = None) -> str:
+        params: Dict[str, Any] = {"Bucket": self.bucket, "Key": key, "Body": data}
+        if content_type:
+            params["ContentType"] = content_type
+        self.client.put_object(**params)
+        return key
+
+    async def save_local_file(self, key: str, local_file_path: str, content_type: Optional[str] = None) -> str:
+        extra_args = {}
+        if content_type:
+            extra_args["ContentType"] = content_type
+        self.client.upload_file(local_file_path, self.bucket, key, ExtraArgs=extra_args or None)
+        return key
+
+    async def download_to_file(self, key: str, destination_path: str) -> str:
+        os.makedirs(os.path.dirname(destination_path), exist_ok=True)
+        self.client.download_file(self.bucket, key, destination_path)
+        return destination_path
+
+    async def file_exists(self, key: str) -> bool:
+        try:
+            self.client.head_object(Bucket=self.bucket, Key=key)
+            return True
+        except Exception:
+            return False
+
+    async def delete_file(self, key: str) -> bool:
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+            return True
+        except Exception as e:
+            logger.warning(f"Could not delete S3 object {key}: {e}")
+            return False
+
+
+class LocalStorageService(BaseStorageService):
+    """Local disk storage adapter for instant development and offline fallback."""
+    def __init__(self, base_dir: str = settings.LOCAL_STORAGE_DIR):
+        self.base_dir = base_dir
+        os.makedirs(self.base_dir, exist_ok=True)
+
+    def _get_abs_path(self, key: str) -> str:
+        canonical_base = os.path.realpath(self.base_dir)
+        # Normalize and remove leading separators
+        clean_key = os.path.normpath(key).lstrip("/\\")
+        candidate_path = os.path.abspath(os.path.join(canonical_base, clean_key))
+        # Verify boundary
+        if not candidate_path.startswith(canonical_base + os.sep) and candidate_path != canonical_base:
+            raise ValueError(f"Security error: Path traversal attempt detected for key '{key}'")
+        return candidate_path
+
+    async def generate_upload_url(self, key: str, content_type: str, expires_in: int = 3600) -> Dict[str, Any]:
+        # Return internal upload endpoint
+        return {
+            "upload_url": f"/api/v1/assets/upload-direct?key={key}",
+            "method": "POST",
+            "key": key
+        }
+
+    async def get_download_url(self, key: str, expires_in: int = 3600) -> str:
+        return f"/api/v1/assets/stream?key={key}"
+
+    async def save_file_bytes(self, key: str, data: bytes, content_type: Optional[str] = None) -> str:
+        path = self._get_abs_path(key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return key
+
+    async def save_local_file(self, key: str, local_file_path: str, content_type: Optional[str] = None) -> str:
+        dest_path = self._get_abs_path(key)
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        shutil.copy2(local_file_path, dest_path)
+        return key
+
+    async def download_to_file(self, key: str, destination_path: str) -> str:
+        src_path = self._get_abs_path(key)
+        os.makedirs(os.path.dirname(destination_path), exist_ok=True)
+        shutil.copy2(src_path, destination_path)
+        return destination_path
+
+    async def file_exists(self, key: str) -> bool:
+        return os.path.isfile(self._get_abs_path(key))
+
+    async def delete_file(self, key: str) -> bool:
+        path = self._get_abs_path(key)
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+                return True
+            except OSError as e:
+                logger.warning(f"Could not delete local file {path}: {e}")
+                return False
+        return False
+
+
+def get_storage_service() -> BaseStorageService:
+    if settings.USE_LOCAL_STORAGE_FALLBACK:
+        return LocalStorageService()
+    try:
+        return S3StorageService()
+    except Exception as e:
+        logger.warning(f"Could not connect to S3 storage ({e}). Using local storage fallback.")
+        return LocalStorageService()
+

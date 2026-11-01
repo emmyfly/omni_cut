@@ -1,0 +1,53 @@
+# ==============================================================================
+# OmniCut Production API & Worker Dockerfile
+# Multi-stage secure build with least-privilege non-root execution
+# ==============================================================================
+
+FROM python:3.12-slim-bookworm AS base
+
+# Install system dependencies & FFmpeg with libass support
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libass-dev \
+    fonts-inter \
+    curl \
+    dumb-init \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create unprivileged application user
+RUN groupadd -g 1001 omnicut && \
+    useradd -u 1001 -g omnicut -m -s /bin/bash omnicut
+
+WORKDIR /app
+
+# Copy dependency specifications
+COPY apps/api/requirements.txt /app/apps/api/requirements.txt
+COPY apps/worker/requirements.txt /app/apps/worker/requirements.txt
+
+# Install Python wheels
+RUN pip install --no-cache-dir -r /app/apps/api/requirements.txt && \
+    pip install --no-cache-dir -r /app/apps/worker/requirements.txt
+
+# Copy source code and specifications
+COPY apps/ /app/apps/
+COPY packages/ /app/packages/
+
+# Set up storage and temp mount points with appropriate permissions
+RUN mkdir -p /app/storage_data /tmp/omnicut_chunk_uploads && \
+    chown -R omnicut:omnicut /app /tmp/omnicut_chunk_uploads
+
+# Switch to unprivileged user
+USER omnicut
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    ENVIRONMENT=production
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+ENTRYPOINT ["/usr/bin/dumb-init", "--"]
+CMD ["uvicorn", "apps.api.src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+

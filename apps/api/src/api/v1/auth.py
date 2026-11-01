@@ -1,0 +1,59 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+
+from apps.api.src.db.session import get_db
+from apps.api.src.db.models.user import User
+from apps.api.src.schemas.auth import UserCreate, UserLogin, UserResponse, Token
+from apps.api.src.core.security import verify_password, get_password_hash, create_access_token, get_current_user
+from apps.api.src.core.rate_limit import rate_limit_auth
+
+router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+@router.post("/register", response_model=UserResponse, dependencies=[Depends(rate_limit_auth)])
+async def register(user_in: UserCreate, db: AsyncSession = Depends(get_db)):
+    if len(user_in.password) < 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 8 characters long."
+        )
+
+    stmt = select(User).where(User.email == user_in.email)
+    result = await db.execute(stmt)
+    if result.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A user with this email already exists."
+        )
+    user = User(
+        email=user_in.email,
+        hashed_password=get_password_hash(user_in.password),
+        full_name=user_in.full_name,
+        tier="free"
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+@router.post("/login", response_model=Token, dependencies=[Depends(rate_limit_auth)])
+async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
+    stmt = select(User).where(User.email == credentials.email)
+    result = await db.execute(stmt)
+    user = result.scalar_one_or_none()
+    if not user or not verify_password(credentials.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    token = create_access_token(data={"sub": user.id, "email": user.email})
+    return Token(access_token=token, token_type="bearer", user_id=user.id, email=user.email)
+
+
+@router.get("/me", response_model=UserResponse)
+async def get_me(current_user: User = Depends(get_current_user)):
+    return current_user
+

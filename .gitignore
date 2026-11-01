@@ -1,0 +1,156 @@
+# ==============================================================================
+# OmniCut AI Video Editing Platform - .gitignore
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Environment & Sensitive Credentials
+# ------------------------------------------------------------------------------
+.env
+.env.*
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+!.env.example
+
+*.pem
+*.key
+*.pkcs12
+*.pfx
+secrets.json
+credentials.json
+service-account*.json
+
+# ------------------------------------------------------------------------------
+# 2. Python Virtual Environments
+# ------------------------------------------------------------------------------
+/.venv/
+/venv/
+/env/
+/ENV/
+/env.bak/
+/venv.bak/
+
+# ------------------------------------------------------------------------------
+# 3. Python Cache & Compilation Artifacts
+# ------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+parts/
+var/
+sdist/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.ruff_cache/
+nosetests.xml
+coverage.xml
+*.cover
+
+# ------------------------------------------------------------------------------
+# 4. Node.js & Next.js Frontend
+# ------------------------------------------------------------------------------
+node_modules/
+apps/web/node_modules/
+.next/
+apps/web/.next/
+out/
+build/
+.vercel
+*.tsbuildinfo
+next-env.d.ts.bak
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ------------------------------------------------------------------------------
+# 5. Local Databases & Dumps
+# ------------------------------------------------------------------------------
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+omnicut_dev.db
+benchmark_dev.db
+*.sql.gz
+*.sql.tar.gz
+
+# ------------------------------------------------------------------------------
+# 6. User Media, Uploads & Local Storage
+# ------------------------------------------------------------------------------
+/storage_data/
+/apps/storage_data/
+/storage/
+/uploads/
+/media_uploads/
+/backups/
+
+# Raw media and temporary render output files (not source code)
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.flv
+*.wmv
+*.m4v
+*.wav
+*.mp3
+*.aac
+*.flac
+*.ogg
+*.m4a
+
+# Subtitle temporary dumps
+*.srt
+*.vtt
+
+# ------------------------------------------------------------------------------
+# 7. Temporary Rendering & Chunk Directories
+# ------------------------------------------------------------------------------
+/temp/
+/tmp/
+*.tmp
+render_output/
+temp_renders/
+/tmp/omnicut_*
+
+# ------------------------------------------------------------------------------
+# 8. OS & Editor Artifacts
+# ------------------------------------------------------------------------------
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+[Dd]esktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
