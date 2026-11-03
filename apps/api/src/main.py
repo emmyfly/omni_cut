@@ -2,11 +2,14 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
 
 from apps.api.src.core.config import settings
-from apps.api.src.db.session import init_db
+from apps.api.src.core.logging_sanitizer import SecretRedactionFilter, redact_secrets
+from apps.api.src.db.session import init_db, get_db
 from apps.api.src.api.v1.auth import router as auth_router
 from apps.api.src.api.v1.projects import router as projects_router
 from apps.api.src.api.v1.assets import router as assets_router
@@ -31,8 +34,10 @@ class JsonFormatter(logging.Formatter):
             "name": record.name,
             "message": record.getMessage(),
         }
-        if record.exc_info:
-            log_obj["exception"] = self.formatException(record.exc_info)
+        if record.exc_text:
+            log_obj["exception"] = redact_secrets(record.exc_text)
+        elif record.exc_info:
+            log_obj["exception"] = redact_secrets(self.formatException(record.exc_info))
         return json.dumps(log_obj)
 
 
@@ -45,11 +50,15 @@ def configure_logging():
         formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
     handler.setFormatter(formatter)
     
+    redaction_filter = SecretRedactionFilter()
+    handler.addFilter(redaction_filter)
+
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
     for h in list(root_logger.handlers):
         root_logger.removeHandler(h)
     root_logger.addHandler(handler)
+    root_logger.addFilter(redaction_filter)
 
 
 configure_logging()
@@ -112,6 +121,20 @@ async def health_check():
         "service": settings.PROJECT_NAME,
         "api_version": "v1"
     }
+
+
+@app.get("/health/ready", tags=["Health"])
+async def readiness_check(db: AsyncSession = Depends(get_db)):
+    try:
+        await db.execute(text("SELECT 1"))
+        return {
+            "status": "ready",
+            "database": "connected",
+            "service": settings.PROJECT_NAME,
+        }
+    except Exception as ex:
+        logger.error(f"Readiness probe failed: {ex}")
+        raise HTTPException(status_code=503, detail="Database connection unavailable")
 
 
 @app.get("/", tags=["Root"])

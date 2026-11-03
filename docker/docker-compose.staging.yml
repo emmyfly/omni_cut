@@ -1,0 +1,145 @@
+version: "3.8"
+
+# ==============================================================================
+# OmniCut AI Video Studio — Isolated Staging Environment Architecture
+# AI-V6 Phase 4.3.4 Staging Topology
+# Strictly isolated from production infrastructure, databases, and media storage.
+# ==============================================================================
+
+services:
+  postgres-staging:
+    image: postgres:16-alpine
+    container_name: omnicut-postgres-staging
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-omnicut_staging}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Staging database password required}
+      POSTGRES_DB: ${POSTGRES_DB:-omnicut_staging}
+    ports:
+      - "127.0.0.1:5439:5432"
+    volumes:
+      - postgres_staging_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omnicut_staging} -d ${POSTGRES_DB:-omnicut_staging}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2048M
+
+  redis-staging:
+    image: redis:7-alpine
+    container_name: omnicut-redis-staging
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Staging Redis password required}"]
+    ports:
+      - "127.0.0.1:6389:6379"
+    volumes:
+      - redis_staging_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?Staging Redis password required}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  minio-staging:
+    image: minio/minio:RELEASE.2024-05-10T01-41-38Z
+    container_name: omnicut-minio-staging
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-staging_minio_admin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?Staging S3 secret required}
+    ports:
+      - "127.0.0.1:9010:9000"
+      - "127.0.0.1:9011:9001"
+    volumes:
+      - minio_staging_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
+
+  api-staging:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    container_name: omnicut-api-staging
+    restart: unless-stopped
+    depends_on:
+      postgres-staging:
+        condition: service_healthy
+      redis-staging:
+        condition: service_healthy
+    env_file:
+      - ../config/environments/staging.env
+    secrets:
+      - runway_api_key
+    environment:
+      RUNWAY_API_KEY_FILE: /run/secrets/runway_api_key
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-omnicut_staging}:${POSTGRES_PASSWORD}@postgres-staging:5432/${POSTGRES_DB:-omnicut_staging}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis-staging:6379/0
+      S3_ENDPOINT_URL: http://minio-staging:9000
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - staging_media_storage:/app/storage_data
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2048M
+
+  worker-staging:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    container_name: omnicut-worker-staging
+    restart: unless-stopped
+    command: ["celery", "-A", "apps.worker.src.celery_app.celery_app", "worker", "--loglevel=info", "-Q", "ingest,render,analyze,video_gen", "--concurrency=2"]
+    depends_on:
+      postgres-staging:
+        condition: service_healthy
+      redis-staging:
+        condition: service_healthy
+    env_file:
+      - ../config/environments/staging.env
+    secrets:
+      - runway_api_key
+    environment:
+      RUNWAY_API_KEY_FILE: /run/secrets/runway_api_key
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-omnicut_staging}:${POSTGRES_PASSWORD}@postgres-staging:5432/${POSTGRES_DB:-omnicut_staging}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis-staging:6379/0
+      S3_ENDPOINT_URL: http://minio-staging:9000
+    volumes:
+      - staging_media_storage:/app/storage_data
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 4096M
+
+secrets:
+  runway_api_key:
+    file: ../secrets/staging_runway_api_key.secret
+
+volumes:
+  postgres_staging_data:
+  redis_staging_data:
+  minio_staging_data:
+  staging_media_storage:
+

@@ -314,7 +314,7 @@ async def test_ambiguous_submission_timeout_circuit_breaker():
             id=gen_id,
             user_id=user.id,
             provider="runway",
-            model="gen4_turbo",
+            model="gen4.5",
             generation_mode="TEXT_TO_VIDEO",
             prompt="Elephant wandering through a misty forest",
             aspect_ratio="16:9",
@@ -331,36 +331,45 @@ async def test_ambiguous_submission_timeout_circuit_breaker():
     mock_client.request.side_effect = httpx.TimeoutException("ReadTimeout on POST /v1/text_to_video")
     timing_out_provider = RunwayAIVideoProvider(api_key="rw_key", http_client=mock_client)
 
-    # Worker executes
-    res = await run_video_generation_logic(
-        generation_id=gen_id,
-        provider_override=timing_out_provider,
-        poll_interval_seconds=0.01,
-        max_poll_seconds=1.0,
-    )
+    prev_pilot = settings.AI_VIDEO_LIVE_PILOT_ENABLED
+    prev_provider = settings.AI_VIDEO_ACTIVATED_PROVIDER
+    try:
+        settings.AI_VIDEO_LIVE_PILOT_ENABLED = True
+        settings.AI_VIDEO_ACTIVATED_PROVIDER = "runway"
 
-    assert res["status"] == GenerationStatus.UNKNOWN_SUBMISSION.value
-    assert res.get("circuit_break") is True
-    assert res["error"] == "AMBIGUOUS_SUBMISSION_TIMEOUT"
+        # Worker executes
+        res = await run_video_generation_logic(
+            generation_id=gen_id,
+            provider_override=timing_out_provider,
+            poll_interval_seconds=0.01,
+            max_poll_seconds=1.0,
+        )
 
-    # Verify DB record is marked UNKNOWN_SUBMISSION and circuit_broken=True
-    async with TestingSessionLocal() as session:
-        db_rec = await session.get(AIVideoGeneration, gen_id)
-        assert db_rec.status == GenerationStatus.UNKNOWN_SUBMISSION.value
-        assert db_rec.last_error_code == "AMBIGUOUS_SUBMISSION_TIMEOUT"
-        assert db_rec.parameters.get("circuit_broken") is True
+        assert res["status"] == GenerationStatus.UNKNOWN_SUBMISSION.value
+        assert res.get("circuit_break") is True
+        assert res["error"] == "AMBIGUOUS_SUBMISSION_TIMEOUT"
 
-        # Quota remains reserved (held to prevent overspending)
-        quota = await AIVideoService.get_user_quota(session, user.id, tier="creator")
-        assert quota["reserved_seconds"] == 5.0
+        # Verify DB record is marked UNKNOWN_SUBMISSION and circuit_broken=True
+        async with TestingSessionLocal() as session:
+            db_rec = await session.get(AIVideoGeneration, gen_id)
+            assert db_rec.status == GenerationStatus.UNKNOWN_SUBMISSION.value
+            assert db_rec.last_error_code == "AMBIGUOUS_SUBMISSION_TIMEOUT"
+            assert db_rec.parameters.get("circuit_broken") is True
 
-    # Re-executing worker on this record must immediately skip without touching provider
-    res_repeat = await run_video_generation_logic(
-        generation_id=gen_id,
-        provider_override=timing_out_provider,
-    )
-    assert res_repeat.get("skipped") is True
-    assert res_repeat.get("circuit_broken") is True
+            # Quota remains reserved (held to prevent overspending)
+            quota = await AIVideoService.get_user_quota(session, user.id, tier="creator")
+            assert quota["reserved_seconds"] == 5.0
+
+        # Re-executing worker on this record must immediately skip without touching provider
+        res_repeat = await run_video_generation_logic(
+            generation_id=gen_id,
+            provider_override=timing_out_provider,
+        )
+        assert res_repeat.get("skipped") is True
+        assert res_repeat.get("circuit_broken") is True
+    finally:
+        settings.AI_VIDEO_LIVE_PILOT_ENABLED = prev_pilot
+        settings.AI_VIDEO_ACTIVATED_PROVIDER = prev_provider
 
 
 @pytest.mark.asyncio

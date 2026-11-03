@@ -18,6 +18,9 @@
 *.pkcs12
 *.pfx
 secrets.json
+*.secret
+secrets/
+run_secrets/
 credentials.json
 service-account*.json
 

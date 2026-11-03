@@ -136,6 +136,63 @@ The web application will be live at: `http://localhost:3000`.
 
 ---
 
+## 🧪 Staging Environment Setup
+
+OmniCut provides a fully isolated staging topology for local and CI/CD verification before any cloud deployment:
+
+### 1. Launch Staging Containers
+The staging topology runs PostgreSQL 16 and Redis 7 bound strictly to `127.0.0.1` loopback to prevent external exposure:
+```bash
+docker compose -f docker/docker-compose.staging.yml up -d
+```
+- **PostgreSQL 16 Staging:** `127.0.0.1:5439` (database: `omnicut_staging`)
+- **Redis 7 Staging:** `127.0.0.1:6389`
+
+### 2. Configure Staging Environment
+```bash
+cp config/environments/staging.env.example .env.staging
+```
+All staging configuration files use safe, non-production placeholder values. No private credentials or live API keys are required to clone and run the staging environment.
+
+### 3. Run Database Migrations
+OmniCut uses Alembic for declarative schema migrations. Apply migrations to the staging database:
+```bash
+alembic upgrade head
+```
+All migrations (`migrations/versions/`) are tracked in source control and are safe to run against blank databases.
+
+### 4. Cloudflare R2 Storage (S3-Compatible)
+In staging, media storage uses Cloudflare R2 or MinIO via the standard S3 API v4:
+```ini
+S3_ENDPOINT_URL=https://<account_id>.r2.cloudflarestorage.com
+S3_REGION=auto
+S3_BUCKET_NAME=omnicut-staging-media
+S3_ACCESS_KEY=replace_with_r2_access_key
+S3_SECRET_KEY=replace_with_r2_secret_key
+USE_LOCAL_STORAGE_FALLBACK=false
+```
+When credentials are not configured, OmniCut automatically falls back to secure local disk storage (`USE_LOCAL_STORAGE_FALLBACK=true`).
+
+---
+
+## 🛡️ AI Video Studio Safety Guards & Fail-Closed Invariants
+
+OmniCut AI Video Studio includes strict financial, security, and concurrency safeguards:
+- **Default Isolation:** Mock generation is active by default; live provider API calls require explicit multi-layer activation.
+- **Fail-Closed Flags:**
+  ```ini
+  AI_VIDEO_LIVE_PILOT_ENABLED=false
+  AI_VIDEO_ACTIVATED_PROVIDER=none
+  AI_VIDEO_EMERGENCY_SHUTDOWN=false
+  RUNWAY_API_KEY=None
+  PILOT_MAX_BUDGET_USD=10.00
+  ```
+- **Advisory-Lock Budget Guard:** PostgreSQL advisory locks (`id: 847291047`) guarantee zero over-budget spend under concurrent request bursts.
+- **Circuit Breakers:** Ambiguous submission timeouts immediately halt further upstream submissions until administrative reconciliation.
+
+
+---
+
 ## ⚙️ Environment Variables
 
 The application is configured using environment variables defined in `.env` (derived from `.env.example`). Key configurations include:

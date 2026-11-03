@@ -1,8 +1,42 @@
 import os
 import json
+from decimal import Decimal
 from typing import List, Optional, Any
-from pydantic import field_validator
+from urllib.parse import urlsplit
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def load_runtime_secret(env_var: str, file_env_var: Optional[str] = None, default_path: Optional[str] = None) -> Optional[str]:
+    """
+    Loads runtime secrets safely supporting:
+    1. Direct environment variable (e.g. RUNWAY_API_KEY).
+    2. File-based secret injection (e.g. RUNWAY_API_KEY_FILE).
+    3. Standard container secret mount paths (e.g. /run/secrets/runway_api_key).
+    Returns None if missing, blank, or inaccessible.
+    """
+    direct = os.getenv(env_var)
+    if direct and direct.strip():
+        return direct.strip()
+    if file_env_var:
+        fpath = os.getenv(file_env_var)
+        if fpath and os.path.isfile(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    content = f.read().strip()
+                    if content:
+                        return content
+            except Exception:
+                pass
+    if default_path and os.path.isfile(default_path):
+        try:
+            with open(default_path, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+                if content:
+                    return content
+        except Exception:
+            pass
+    return None
 
 
 class Settings(BaseSettings):
@@ -136,6 +170,15 @@ class Settings(BaseSettings):
     PAYMENT_WEBHOOK_SECRET: str = os.getenv("PAYMENT_WEBHOOK_SECRET", "dev-webhook-secret-key-123")
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:3000")
 
+    # --------------------------------------------------------------------------
+    # 11. AI Video Studio & Sandbox Pilot Controls (AI-V6 Phase 4.1)
+    # --------------------------------------------------------------------------
+    AI_VIDEO_LIVE_PILOT_ENABLED: bool = os.getenv("AI_VIDEO_LIVE_PILOT_ENABLED", "false").lower() == "true"
+    AI_VIDEO_ACTIVATED_PROVIDER: str = os.getenv("AI_VIDEO_ACTIVATED_PROVIDER", "none").lower()
+    AI_VIDEO_EMERGENCY_SHUTDOWN: bool = os.getenv("AI_VIDEO_EMERGENCY_SHUTDOWN", "false").lower() == "true"
+    PILOT_MAX_BUDGET_USD: Decimal = Decimal(os.getenv("PILOT_MAX_BUDGET_USD", "10.00"))
+    RUNWAY_API_KEY: Optional[str] = load_runtime_secret("RUNWAY_API_KEY", "RUNWAY_API_KEY_FILE", "/run/secrets/runway_api_key")
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -211,6 +254,146 @@ class Settings(BaseSettings):
                     raise ValueError(
                         "CRITICAL SECURITY ERROR: Wildcard '*' CORS origin is not permitted in production."
                     )
+
+    @model_validator(mode="after")
+    def validate_ai_video_and_sandbox_settings(self) -> "Settings":
+        """
+        AI-V6 Phase 4.1 Sandbox safety controls and fail-closed validation:
+        - Missing or blank provider normalizes safely.
+        - Invalid provider selections fail closed.
+        - Single provider enforcement.
+        - Disallow live providers when AI_VIDEO_LIVE_PILOT_ENABLED is False.
+        - Emergency shutdown overrides all activations.
+        - Enforces sandbox environment isolation from production infrastructure.
+        """
+        # 1. Normalize activated provider
+        if self.AI_VIDEO_ACTIVATED_PROVIDER:
+            self.AI_VIDEO_ACTIVATED_PROVIDER = self.AI_VIDEO_ACTIVATED_PROVIDER.strip().lower()
+        else:
+            self.AI_VIDEO_ACTIVATED_PROVIDER = "none"
+
+        allowed_providers = {"none", "mock", "runway", "google_gemini", "google"}
+        if self.AI_VIDEO_ACTIVATED_PROVIDER not in allowed_providers:
+            raise ValueError(
+                f"CRITICAL CONFIGURATION ERROR: Invalid AI_VIDEO_ACTIVATED_PROVIDER '{self.AI_VIDEO_ACTIVATED_PROVIDER}'. "
+                f"Allowed values are: {sorted(list(allowed_providers))}."
+            )
+
+        # 2. Fail-closed: Disallow live providers if live pilot is disabled
+        if not self.AI_VIDEO_LIVE_PILOT_ENABLED and self.AI_VIDEO_ACTIVATED_PROVIDER in ("runway", "google_gemini", "google"):
+            raise ValueError(
+                f"CRITICAL CONFIGURATION ERROR: Live provider '{self.AI_VIDEO_ACTIVATED_PROVIDER}' cannot be activated "
+                f"when AI_VIDEO_LIVE_PILOT_ENABLED is False. Fail-closed safety protection enforced."
+            )
+
+        # 3. Budget ceiling validation
+        if self.PILOT_MAX_BUDGET_USD < Decimal("0.00"):
+            raise ValueError("CRITICAL CONFIGURATION ERROR: PILOT_MAX_BUDGET_USD cannot be negative.")
+
+        # 4. Sandbox isolation validation
+        if self.ENVIRONMENT == "sandbox":
+            self.validate_sandbox_isolation()
+
+        return self
+
+    def validate_sandbox_isolation(self) -> None:
+        """
+        Enforces sandbox environment isolation against accidental production targeting (AI-V6 Phase 4.1.1 F-09).
+        Guards production database, Redis, and S3 media buckets using strict hostname allowlisting.
+        Usernames, passwords, database names, or query parameters cannot influence hostname validation.
+        """
+        ALLOWED_SANDBOX_HOSTS = {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "postgres-sandbox",
+            "redis-sandbox",
+            "minio",
+        }
+
+        # 1. Database Host Isolation
+        if "sqlite" not in self.DATABASE_URL.lower():
+            try:
+                parsed_db = urlsplit(self.DATABASE_URL)
+                db_host = parsed_db.hostname
+                if not db_host:
+                    raise ValueError("Could not extract valid hostname from DATABASE_URL.")
+                db_host_clean = db_host.strip().lower()
+                if db_host_clean not in ALLOWED_SANDBOX_HOSTS:
+                    raise ValueError(
+                        f"Sandbox environment cannot target production database or unauthorized host. "
+                        f"Unauthorized database host '{db_host}'. "
+                        f"Allowed sandbox database hosts: {sorted(list(ALLOWED_SANDBOX_HOSTS))}."
+                    )
+                db_path = (parsed_db.path or "").strip("/").lower()
+                if db_path in ("omnicut_prod", "omnicut_production", "production"):
+                    raise ValueError(f"Sandbox environment cannot target production database name '{db_path}'.")
+            except ValueError as ve:
+                raise ValueError(f"CRITICAL ISOLATION ERROR: Sandbox database validation failed: {ve}")
+            except Exception as e:
+                raise ValueError(f"CRITICAL ISOLATION ERROR: Malformed DATABASE_URL in sandbox: {e}")
+
+        # 2. Redis Host Isolation
+        try:
+            parsed_redis = urlsplit(self.REDIS_URL)
+            redis_host = parsed_redis.hostname
+            if not redis_host:
+                raise ValueError("Could not extract valid hostname from REDIS_URL.")
+            redis_host_clean = redis_host.strip().lower()
+            if redis_host_clean not in ALLOWED_SANDBOX_HOSTS:
+                raise ValueError(
+                    f"Sandbox environment cannot target production Redis or unauthorized host. "
+                    f"Unauthorized Redis host '{redis_host}'. "
+                    f"Allowed sandbox Redis hosts: {sorted(list(ALLOWED_SANDBOX_HOSTS))}."
+                )
+        except ValueError as ve:
+            raise ValueError(f"CRITICAL ISOLATION ERROR: Sandbox Redis validation failed: {ve}")
+        except Exception as e:
+            raise ValueError(f"CRITICAL ISOLATION ERROR: Malformed REDIS_URL in sandbox: {e}")
+
+        # 3. Object Storage Isolation
+        prod_bucket_markers = ["omnicut-media-prod", "omnicut-prod-media", "omnicut-production-media", "omnicut-production"]
+        if self.S3_BUCKET_NAME.lower() in prod_bucket_markers:
+            raise ValueError(
+                f"CRITICAL ISOLATION ERROR: Sandbox environment cannot use production S3 bucket '{self.S3_BUCKET_NAME}'."
+            )
+
+        if not self.USE_LOCAL_STORAGE_FALLBACK:
+            if not self.S3_ENDPOINT_URL:
+                raise ValueError("CRITICAL ISOLATION ERROR: S3_ENDPOINT_URL required when USE_LOCAL_STORAGE_FALLBACK is False in sandbox.")
+            try:
+                parsed_s3 = urlsplit(self.S3_ENDPOINT_URL)
+                s3_host = parsed_s3.hostname
+                if not s3_host:
+                    raise ValueError("Could not extract valid hostname from S3_ENDPOINT_URL.")
+                s3_host_clean = s3_host.strip().lower()
+                if s3_host_clean not in ALLOWED_SANDBOX_HOSTS:
+                    raise ValueError(
+                        f"Unauthorized S3 storage host '{s3_host}'. "
+                        f"Allowed sandbox S3 hosts: {sorted(list(ALLOWED_SANDBOX_HOSTS))}."
+                    )
+            except ValueError as ve:
+                raise ValueError(f"CRITICAL ISOLATION ERROR: Sandbox S3 validation failed: {ve}")
+            except Exception as e:
+                raise ValueError(f"CRITICAL ISOLATION ERROR: Malformed S3_ENDPOINT_URL in sandbox: {e}")
+
+    @property
+    def is_emergency_shutdown(self) -> bool:
+        """Indicates if emergency shutdown is active."""
+        return self.AI_VIDEO_EMERGENCY_SHUTDOWN
+
+    @property
+    def effective_activated_provider(self) -> str:
+        """
+        Returns the active provider after applying safety overrides:
+        1. Emergency shutdown forces 'none'.
+        2. Disabled live pilot restricts to 'mock' or 'none'.
+        """
+        if self.AI_VIDEO_EMERGENCY_SHUTDOWN:
+            return "none"
+        if not self.AI_VIDEO_LIVE_PILOT_ENABLED:
+            return "mock" if self.AI_VIDEO_ACTIVATED_PROVIDER == "mock" else "none"
+        return self.AI_VIDEO_ACTIVATED_PROVIDER
 
 
 settings = Settings()

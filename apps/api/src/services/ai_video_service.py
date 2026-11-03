@@ -6,9 +6,10 @@ from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, Tuple
 
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, case, and_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.api.src.core.config import settings
 from apps.api.src.db.models.ai_generation import (
     AIVideoGeneration,
     GenerationStatus,
@@ -50,15 +51,48 @@ ACTIVE_RESERVATION_STATES = (
     GenerationStatus.UNKNOWN_SUBMISSION.value,
 )
 
-_USER_LOCKS: Dict[str, asyncio.Lock] = {}
+_USER_LOCKS: Dict[Tuple[str, int], asyncio.Lock] = {}
 _USER_LOCK_MUTEX = Lock()
+
+# Global pilot budget synchronization controls
+PILOT_BUDGET_ADVISORY_LOCK_ID = 849204819
+_BUDGET_LOCKS: Dict[int, asyncio.Lock] = {}
+_BUDGET_LOCK_MUTEX = Lock()
+
+
+def _get_budget_lock() -> asyncio.Lock:
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    with _BUDGET_LOCK_MUTEX:
+        if loop_id not in _BUDGET_LOCKS:
+            _BUDGET_LOCKS[loop_id] = asyncio.Lock()
+        return _BUDGET_LOCKS[loop_id]
+
+
+class _BudgetMutexProxy:
+    """Event-loop-aware proxy allowing async with _PILOT_BUDGET_MUTEX across multi-test harnesses."""
+    async def __aenter__(self):
+        return await _get_budget_lock().__aenter__()
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        return await _get_budget_lock().__aexit__(exc_type, exc_val, exc_tb)
+
+
+_PILOT_BUDGET_MUTEX = _BudgetMutexProxy()
 
 
 def _get_user_lock(user_id: str) -> asyncio.Lock:
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    key = (user_id, loop_id)
     with _USER_LOCK_MUTEX:
-        if user_id not in _USER_LOCKS:
-            _USER_LOCKS[user_id] = asyncio.Lock()
-        return _USER_LOCKS[user_id]
+        if key not in _USER_LOCKS:
+            _USER_LOCKS[key] = asyncio.Lock()
+        return _USER_LOCKS[key]
 
 
 class IdempotencyConflictError(Exception):
@@ -73,6 +107,16 @@ class QuotaExceededError(Exception):
 
 class DailySpendingCapExceededError(Exception):
     """Raised when the platform-wide daily spend ceiling is exceeded."""
+    pass
+
+
+class PilotBudgetExceededError(Exception):
+    """Raised when cumulative platform spend ceiling (PILOT_MAX_BUDGET_USD) would be exceeded."""
+    pass
+
+
+class EmergencyShutdownActiveError(Exception):
+    """Raised when emergency shutdown is active and generation is blocked."""
     pass
 
 
@@ -105,6 +149,44 @@ class AIVideoService:
         stmt = select(AIVideoGeneration).where(AIVideoGeneration.idempotency_key == idempotency_key)
         result = await session.execute(stmt)
         return result.scalars().first()
+
+    @classmethod
+    async def get_cumulative_pilot_spend(cls, session: AsyncSession) -> Decimal:
+        """
+        Computes the platform-wide cumulative pilot spend in USD across all creators:
+        - Any job with actual_provider_cost > 0 (COMPLETED, or FAILED/CANCELLED post-render): actual_provider_cost
+        - Completed jobs without explicit actual cost: estimated_provider_cost
+        - Active reservations (QUEUED, SUBMITTING, SUBMITTED, PROCESSING, DOWNLOADING,
+          VALIDATING, CANCELLING, UNKNOWN_SUBMISSION): estimated_provider_cost
+        - Released jobs without provider charges (FAILED, CANCELLED with actual_provider_cost == 0): $0.00
+        """
+        spend_case = case(
+            # 1. Any record where actual provider cost was incurred must count towards spend (AI-V6 C-02)
+            (
+                and_(
+                    AIVideoGeneration.actual_provider_cost.isnot(None),
+                    AIVideoGeneration.actual_provider_cost > 0
+                ),
+                AIVideoGeneration.actual_provider_cost
+            ),
+            # 2. Completed jobs without explicit actual_provider_cost fall back to estimated_provider_cost
+            (
+                AIVideoGeneration.status == GenerationStatus.COMPLETED.value,
+                func.coalesce(AIVideoGeneration.estimated_provider_cost, 0.0)
+            ),
+            # 3. Active in-flight reservations
+            (
+                AIVideoGeneration.status.in_(ACTIVE_RESERVATION_STATES),
+                func.coalesce(AIVideoGeneration.estimated_provider_cost, 0.0)
+            ),
+            else_=0.0
+        )
+        stmt = select(func.coalesce(func.sum(spend_case), 0.0))
+        result = await session.execute(stmt)
+        total = result.scalar()
+        if total is None:
+            return Decimal("0.0000")
+        return Decimal(str(total)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
     @classmethod
     async def get_user_quota(
@@ -209,14 +291,22 @@ class AIVideoService:
     ) -> Tuple[AIVideoGeneration, bool]:
         """
         Concurrency-safe entrypoint that:
-        1. Checks idempotency.
+        1. Checks emergency shutdown safeguards first (fails closed).
+        2. Checks idempotency.
            - If duplicate key by different user -> IdempotencyConflictError
            - If duplicate key by same user with different parameters -> IdempotencyConflictError
-           - If duplicate key by same user with identical parameters -> returns existing record without re-charging quota (created=False).
-        2. Applies row lock on user record to serialize concurrent quota checks.
-        3. Computes active and used quota. If remaining quota < requested_duration -> QuotaExceededError.
-        4. Persists the new record in QUEUED status (created=True).
+           - If duplicate key by same user with identical parameters -> returns existing record without re-charging quota/budget (created=False).
+        3. Serializes concurrent submissions via global in-process mutex and PostgreSQL advisory xact lock.
+        4. Computes platform-wide cumulative pilot spend against PILOT_MAX_BUDGET_USD. If exceeded -> PilotBudgetExceededError.
+        5. Computes active and used tier quota. If remaining quota < requested_credits -> QuotaExceededError.
+        6. Persists the new record in QUEUED status (created=True).
         """
+        # Step 0: Emergency shutdown precedence (fails closed before any DB work or reservations)
+        if getattr(settings, "AI_VIDEO_EMERGENCY_SHUTDOWN", False):
+            raise EmergencyShutdownActiveError(
+                "AI video generation is temporarily disabled due to emergency shutdown."
+            )
+
         user_lock = _get_user_lock(user_id)
         async with user_lock:
             # Step 1: Fast idempotency lookup
@@ -244,97 +334,127 @@ class AIVideoService:
                 # and worker never ran. When the client retries with the same idempotency key:
                 if existing.status == GenerationStatus.FAILED.value and existing.last_error_code == "DISPATCH_FAILED":
                     logger.info("Retrying generation %s after prior DISPATCH_FAILED", existing.id)
-                    quota_info = await cls.get_user_quota(session, user_id, user_tier)
-                    if quota_info["remaining_seconds"] < requested_duration:
-                        raise QuotaExceededError(
-                            f"AI video generation quota exceeded. Remaining: {quota_info['remaining_seconds']:.1f}s, requested: {requested_duration:.1f}s."
-                        )
-                    existing.status = GenerationStatus.QUEUED.value
-                    existing.last_error_code = None
-                    existing.last_error_message = None
-                    existing.attempt_count += 1
-                    await session.commit()
-                    await session.refresh(existing)
-                    return existing, True
+                    async with _PILOT_BUDGET_MUTEX:
+                        try:
+                            await session.execute(text(f"SELECT pg_advisory_xact_lock({PILOT_BUDGET_ADVISORY_LOCK_ID})"))
+                        except Exception:
+                            pass
 
-                logger.info("Idempotent request detected. Returning existing generation job %s", existing.id)
+                        max_budget = getattr(settings, "PILOT_MAX_BUDGET_USD", Decimal("10.00"))
+                        current_spend = await cls.get_cumulative_pilot_spend(session)
+                        if (current_spend + existing.estimated_provider_cost) > max_budget:
+                            raise PilotBudgetExceededError(
+                                f"Cumulative pilot budget exceeded. Current spend: ${current_spend:.4f}, "
+                                f"estimated cost: ${existing.estimated_provider_cost:.4f}, max budget: ${max_budget:.2f}."
+                            )
+
+                        quota_info = await cls.get_user_quota(session, user_id, user_tier)
+                        if quota_info["remaining_seconds"] < requested_duration:
+                            raise QuotaExceededError(
+                                f"AI video generation quota exceeded. Remaining: {quota_info['remaining_seconds']:.1f}s, requested: {requested_duration:.1f}s."
+                            )
+                        existing.status = GenerationStatus.QUEUED.value
+                        existing.last_error_code = None
+                        existing.last_error_message = None
+                        existing.attempt_count += 1
+                        await session.commit()
+                        await session.refresh(existing)
+                        return existing, True
+
+                logger.info("Idempotent request detected. Returning existing generation job %s without new budget reservation", existing.id)
                 return existing, False
 
-            # Step 2: Concurrency-safe quota check
-            try:
-                from apps.api.src.db.models.user import User
+            # Step 2: Atomic Concurrency-Safe Budget and Quota Check
+            async with _PILOT_BUDGET_MUTEX:
+                # Distributed synchronization across worker and API processes via PostgreSQL advisory lock
+                try:
+                    await session.execute(text(f"SELECT pg_advisory_xact_lock({PILOT_BUDGET_ADVISORY_LOCK_ID})"))
+                except Exception:
+                    # Pass gracefully in in-memory SQLite / test environments
+                    pass
+
                 # Row lock on the user record in PostgreSQL
-                await session.execute(
-                    select(User.id).where(User.id == user_id).with_for_update()
+                try:
+                    from apps.api.src.db.models.user import User
+                    await session.execute(
+                        select(User.id).where(User.id == user_id).with_for_update()
+                    )
+                except Exception:
+                    pass
+
+                if estimated_cost_usd == Decimal("0.0000"):
+                    estimated_cost_usd = estimate_generation_cost(provider, model, requested_duration)
+
+                if estimated_cost_usd > MAX_GENERATION_COST_USD:
+                    raise ValueError(
+                        f"Estimated generation cost (${estimated_cost_usd:.2f}) exceeds maximum single-generation cap (${MAX_GENERATION_COST_USD:.2f})."
+                    )
+
+                # Platform-wide cumulative pilot budget cap enforcement
+                max_budget = getattr(settings, "PILOT_MAX_BUDGET_USD", Decimal("10.00"))
+                current_spend = await cls.get_cumulative_pilot_spend(session)
+                if (current_spend + estimated_cost_usd) > max_budget:
+                    raise PilotBudgetExceededError(
+                        f"Cumulative pilot budget exceeded. Current spend: ${current_spend:.4f}, "
+                        f"estimated cost: ${estimated_cost_usd:.4f}, max budget: ${max_budget:.2f}."
+                    )
+
+                required_credits = float(calculate_required_credits(provider, model, requested_duration))
+                quota_info = await cls.get_user_quota(session, user_id, user_tier)
+
+                if quota_info["remaining_credits"] < required_credits:
+                    raise QuotaExceededError(
+                        f"AI video generation quota exceeded. Required: {required_credits:.1f} credits, remaining: {quota_info['remaining_credits']:.1f} credits."
+                    )
+
+                # Step 3: Insert new generation in QUEUED state
+                converted_ngn = cls.calculate_cost_in_ngn(estimated_cost_usd, exchange_rate)
+                now = get_utc_now()
+
+                cap = get_model_capability(provider, model)
+                pricing_version = cap.pricing_version if cap else "2026-11-01-v1"
+                credit_weight = float(cap.credit_weight) if cap else 1.0
+
+                merged_parameters = dict(parameters or {})
+                merged_parameters.update({
+                    "pricing_version": pricing_version,
+                    "credit_weight": credit_weight,
+                    "reserved_credits": required_credits,
+                })
+
+                generation = AIVideoGeneration(
+                    id=str(uuid.uuid4()),
+                    user_id=user_id,
+                    project_id=project_id,
+                    provider=provider,
+                    model=model,
+                    generation_mode=mode_val,
+                    prompt=prompt,
+                    negative_prompt=negative_prompt,
+                    source_image_asset_id=source_image_asset_id,
+                    input_asset_references=input_asset_references or [],
+                    parameters=merged_parameters,
+                    aspect_ratio=aspect_ratio,
+                    requested_duration=requested_duration,
+                    requested_resolution=requested_resolution,
+                    status=GenerationStatus.QUEUED.value,
+                    progress_percentage=0,
+                    estimated_provider_cost=estimated_cost_usd,
+                    actual_provider_cost=Decimal("0.0000"),
+                    original_billing_currency="USD",
+                    exchange_rate=exchange_rate,
+                    conversion_timestamp=now,
+                    converted_amount=converted_ngn,
+                    converted_currency="NGN",
+                    idempotency_key=idempotency_key,
+                    attempt_count=1,
+                    output_metadata={}
                 )
-            except Exception:
-                # Pass gracefully if in-memory SQLite without row-level lock support
-                pass
 
-            if estimated_cost_usd == Decimal("0.0000"):
-                estimated_cost_usd = estimate_generation_cost(provider, model, requested_duration)
-
-            if estimated_cost_usd > MAX_GENERATION_COST_USD:
-                raise ValueError(
-                    f"Estimated generation cost (${estimated_cost_usd:.2f}) exceeds maximum single-generation cap (${MAX_GENERATION_COST_USD:.2f})."
-                )
-
-            required_credits = float(calculate_required_credits(provider, model, requested_duration))
-            quota_info = await cls.get_user_quota(session, user_id, user_tier)
-
-            if quota_info["remaining_credits"] < required_credits:
-                raise QuotaExceededError(
-                    f"AI video generation quota exceeded. Required: {required_credits:.1f} credits, remaining: {quota_info['remaining_credits']:.1f} credits."
-                )
-
-            # Step 3: Insert new generation in QUEUED state
-            converted_ngn = cls.calculate_cost_in_ngn(estimated_cost_usd, exchange_rate)
-            now = get_utc_now()
-
-            cap = get_model_capability(provider, model)
-            pricing_version = cap.pricing_version if cap else "2026-11-01-v1"
-            credit_weight = float(cap.credit_weight) if cap else 1.0
-
-            merged_parameters = dict(parameters or {})
-            merged_parameters.update({
-                "pricing_version": pricing_version,
-                "credit_weight": credit_weight,
-                "reserved_credits": required_credits,
-            })
-
-            generation = AIVideoGeneration(
-                id=str(uuid.uuid4()),
-                user_id=user_id,
-                project_id=project_id,
-                provider=provider,
-                model=model,
-                generation_mode=mode_val,
-                prompt=prompt,
-                negative_prompt=negative_prompt,
-                source_image_asset_id=source_image_asset_id,
-                input_asset_references=input_asset_references or [],
-                parameters=merged_parameters,
-                aspect_ratio=aspect_ratio,
-                requested_duration=requested_duration,
-                requested_resolution=requested_resolution,
-                status=GenerationStatus.QUEUED.value,
-                progress_percentage=0,
-                estimated_provider_cost=estimated_cost_usd,
-                actual_provider_cost=Decimal("0.0000"),
-                original_billing_currency="USD",
-                exchange_rate=exchange_rate,
-                conversion_timestamp=now,
-                converted_amount=converted_ngn,
-                converted_currency="NGN",
-                idempotency_key=idempotency_key,
-                attempt_count=1,
-                output_metadata={}
-            )
-
-            session.add(generation)
-            await session.commit()
-            await session.refresh(generation)
-            return generation, True
+                session.add(generation)
+                await session.commit()
+                await session.refresh(generation)
+                return generation, True
 
     @classmethod
     async def create_or_get_generation(
@@ -480,3 +600,98 @@ class AIVideoService:
                 )
         if output_metadata:
             generation.output_metadata = {**generation.output_metadata, **output_metadata}
+
+    @classmethod
+    async def reconcile_unknown_submission(
+        cls,
+        session: AsyncSession,
+        generation_id: str,
+        *,
+        admin_user_id: str,
+        resolution: str,
+        provider_task_id: Optional[str] = None,
+        actual_cost_usd: Optional[Decimal] = None,
+        notes: Optional[str] = None,
+    ) -> AIVideoGeneration:
+        """
+        Manual operator reconciliation procedure for jobs in UNKNOWN_SUBMISSION state.
+        NEVER automatically resubmits ambiguous jobs.
+
+        Permitted resolutions:
+        1. 'CONFIRMED_FAILED_NO_CHARGE': Operator verified on provider dashboard that no task was created
+           and no charges occurred. Transitions to FAILED with actual_provider_cost = $0.00, releasing reservation.
+        2. 'CONFIRMED_BILLED_UPSTREAM': Operator verified that provider accepted task and charged credits.
+           Settles actual_provider_cost (e.g. $0.25) against budget ceiling and marks FAILED.
+        3. 'CONFIRMED_FOUND_IN_FLIGHT': Operator located upstream task ID. Transitions to SUBMITTED
+           with provider_job_id, allowing worker polling loop to resume without re-submitting.
+        """
+        stmt = select(AIVideoGeneration).where(AIVideoGeneration.id == generation_id).with_for_update()
+        res = await session.execute(stmt)
+        record = res.scalars().first()
+        if not record:
+            raise ValueError(f"Generation '{generation_id}' not found.")
+
+        if record.status != GenerationStatus.UNKNOWN_SUBMISSION.value:
+            raise ValueError(
+                f"Generation '{generation_id}' is in status '{record.status}', not 'UNKNOWN_SUBMISSION'. "
+                f"Manual reconciliation is only permitted for ambiguous UNKNOWN_SUBMISSION jobs."
+            )
+
+        norm_res = (resolution or "").strip().upper()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        params = dict(record.parameters or {})
+        params["reconciled_by"] = admin_user_id
+        params["reconciled_at"] = now_iso
+        params["reconciliation_notes"] = notes or ""
+        params["reconciliation_resolution"] = norm_res
+
+        logger.warning(
+            "[AUDIT] Generation %s manually reconciled by admin %s with resolution '%s'. Notes: %s",
+            generation_id, admin_user_id, norm_res, notes or "None"
+        )
+
+        if norm_res == "CONFIRMED_FAILED_NO_CHARGE":
+            record.transition_to(
+                GenerationStatus.FAILED.value,
+                error_code="MANUALLY_RECONCILED_NO_CHARGE",
+                error_message=notes or "Operator confirmed no upstream task created. Quota released.",
+            )
+            record.actual_provider_cost = Decimal("0.0000")
+            record.settled_at = datetime.now(timezone.utc)
+            params["circuit_broken"] = False
+            record.parameters = params
+            await session.commit()
+            return record
+
+        elif norm_res == "CONFIRMED_BILLED_UPSTREAM":
+            settled_cost = actual_cost_usd if actual_cost_usd is not None else record.estimated_provider_cost
+            record.transition_to(
+                GenerationStatus.FAILED.value,
+                error_code="MANUALLY_RECONCILED_BILLED",
+                error_message=notes or "Operator confirmed upstream charges occurred. Cost settled.",
+            )
+            record.actual_provider_cost = settled_cost
+            record.settled_at = datetime.now(timezone.utc)
+            if provider_task_id:
+                record.provider_job_id = provider_task_id
+            params["circuit_broken"] = False
+            record.parameters = params
+            await session.commit()
+            return record
+
+        elif norm_res == "CONFIRMED_FOUND_IN_FLIGHT":
+            if not provider_task_id or not str(provider_task_id).strip():
+                raise ValueError("Resolution 'CONFIRMED_FOUND_IN_FLIGHT' requires a valid provider_task_id.")
+            record.provider_job_id = provider_task_id.strip()
+            record.transition_to(GenerationStatus.SUBMITTED.value, progress=10)
+            params["circuit_broken"] = False
+            record.parameters = params
+            await session.commit()
+            return record
+
+        else:
+            raise ValueError(
+                f"Invalid reconciliation resolution '{resolution}'. Must be one of: "
+                f"CONFIRMED_FAILED_NO_CHARGE, CONFIRMED_BILLED_UPSTREAM, CONFIRMED_FOUND_IN_FLIGHT. "
+                f"Automatic resubmission is strictly prohibited."
+            )

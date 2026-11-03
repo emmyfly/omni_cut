@@ -20,11 +20,27 @@ from apps.api.src.ai.video_base_provider import (
     VideoProviderJobNotFoundError,
 )
 from apps.api.src.ai.capability_registry import estimate_generation_cost
+from apps.api.src.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 RUNWAY_API_VERSION = "2024-11-06"
 DEFAULT_RUNWAY_BASE_URL = "https://api.dev.runwayml.com"
+
+DISALLOWED_API_KEY_PLACEHOLDERS = {
+    "test_runway_secret_placeholder",
+    "placeholder",
+    "replace_me",
+    "changeme",
+    "your_api_key_here",
+    "your_runway_api_key_here",
+    "sk_runway_test_secret",
+    "runway_api_key",
+    "none",
+    "null",
+    "undefined",
+    "test_secret",
+}
 
 
 class RunwayAIVideoProvider(BaseAIVideoProvider):
@@ -40,7 +56,8 @@ class RunwayAIVideoProvider(BaseAIVideoProvider):
         http_client: Optional[httpx.AsyncClient] = None,
         timeout: float = 30.0,
     ):
-        self._api_key = api_key or "test_runway_secret_placeholder"
+        resolved_key = api_key if api_key is not None else getattr(settings, "RUNWAY_API_KEY", None)
+        self._api_key = resolved_key.strip() if (resolved_key and isinstance(resolved_key, str)) else None
         self._base_url = base_url.rstrip("/")
         self._custom_client = http_client
         self._timeout = timeout
@@ -49,7 +66,34 @@ class RunwayAIVideoProvider(BaseAIVideoProvider):
     def provider_name(self) -> str:
         return "runway"
 
+    @property
+    def api_key(self) -> Optional[str]:
+        return self._api_key
+
+    def validate_credentials(self) -> None:
+        """
+        Validates that the Runway API key is present and not a known placeholder or malformed.
+        Never discloses or logs the actual key in exception messages.
+        """
+        if not self._api_key:
+            raise VideoProviderAuthenticationError(
+                "Runway API key is missing or unconfigured. Live provider requests are forbidden.",
+                provider=self.provider_name
+            )
+        clean = self._api_key.strip().lower()
+        if clean in DISALLOWED_API_KEY_PLACEHOLDERS:
+            raise VideoProviderAuthenticationError(
+                "Runway API key is invalid or set to a disallowed placeholder credential.",
+                provider=self.provider_name
+            )
+        if len(self._api_key.strip()) < 6:
+            raise VideoProviderAuthenticationError(
+                "Runway API key is too short or malformed.",
+                provider=self.provider_name
+            )
+
     def _get_headers(self) -> Dict[str, str]:
+        self.validate_credentials()
         return {
             "Authorization": f"Bearer {self._api_key}",
             "X-Runway-Version": RUNWAY_API_VERSION,
@@ -119,7 +163,13 @@ class RunwayAIVideoProvider(BaseAIVideoProvider):
             return {"status": "OK", "raw": resp.text}
 
     async def generate_from_text(self, request: TextToVideoRequest) -> VideoGenerationJobResponse:
-        model_name = request.model or "gen4_turbo"
+        model_name = request.model or "gen4.5"
+        if model_name.lower() == "gen4_turbo":
+            raise VideoProviderInvalidInputError(
+                "Runway Gen-4 Turbo ('gen4_turbo') is strictly restricted to image-to-video (POST /v1/image_to_video) and requires a promptImage. Standalone text-to-video is not supported for this model.",
+                provider=self.provider_name
+            )
+
         ratio = self._map_ratio(request.aspect_ratio, request.resolution)
         duration = int(request.duration_seconds)
 
@@ -159,8 +209,11 @@ class RunwayAIVideoProvider(BaseAIVideoProvider):
         if not image_input and request.image_storage_key:
             image_input = f"https://media.omnicut.africa/{request.image_storage_key}"
 
-        if not image_input:
-            raise VideoProviderInvalidInputError("Runway image_to_video requires a valid image_url or image_storage_key", provider=self.provider_name)
+        if not image_input or not str(image_input).strip():
+            raise VideoProviderInvalidInputError(
+                "Runway Gen-4 Turbo image_to_video requires a valid, non-empty 'promptImage' (HTTPS URL, Base64 Data URI, or runway:// URI).",
+                provider=self.provider_name
+            )
 
         payload: Dict[str, Any] = {
             "promptText": request.prompt,

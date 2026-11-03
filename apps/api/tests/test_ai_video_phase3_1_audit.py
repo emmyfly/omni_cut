@@ -129,7 +129,7 @@ async def test_scenario_a_ambiguous_submission_timeout_handling():
             id=gen_id,
             user_id=user.id,
             provider="runway",
-            model="gen4_turbo",
+            model="gen4.5",
             generation_mode="TEXT_TO_VIDEO",
             prompt="A majestic lion on a savanna rocky outcrop",
             aspect_ratio="16:9",
@@ -147,13 +147,22 @@ async def test_scenario_a_ambiguous_submission_timeout_handling():
     mock_client.request.side_effect = httpx.TimeoutException("ReadTimeout on POST /v1/text_to_video")
     timing_out_provider = RunwayAIVideoProvider(api_key="rw_key", http_client=mock_client)
 
-    # Execute worker logic
-    res = await run_video_generation_logic(
-        generation_id=gen_id,
-        poll_interval_seconds=0.01,
-        max_poll_seconds=1.0,
-        provider_override=timing_out_provider,
-    )
+    prev_pilot = settings.AI_VIDEO_LIVE_PILOT_ENABLED
+    prev_provider = settings.AI_VIDEO_ACTIVATED_PROVIDER
+    try:
+        settings.AI_VIDEO_LIVE_PILOT_ENABLED = True
+        settings.AI_VIDEO_ACTIVATED_PROVIDER = "runway"
+
+        # Execute worker logic
+        res = await run_video_generation_logic(
+            generation_id=gen_id,
+            poll_interval_seconds=0.01,
+            max_poll_seconds=1.0,
+            provider_override=timing_out_provider,
+        )
+    finally:
+        settings.AI_VIDEO_LIVE_PILOT_ENABLED = prev_pilot
+        settings.AI_VIDEO_ACTIVATED_PROVIDER = prev_provider
 
     # Verify task exited as UNKNOWN_SUBMISSION with circuit breaker
     assert res["status"] == "UNKNOWN_SUBMISSION"
@@ -190,7 +199,7 @@ async def test_scenario_c_duplicate_delivery_and_recovery():
             id=gen_id,
             user_id=user.id,
             provider="runway",
-            model="gen4_turbo",
+            model="gen4.5",
             generation_mode="TEXT_TO_VIDEO",
             prompt="Sunset over Victoria Falls",
             aspect_ratio="16:9",

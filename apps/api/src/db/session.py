@@ -10,6 +10,12 @@ logger = logging.getLogger(__name__)
 
 def create_engine_and_session(db_url: str = None):
     url = db_url or os.getenv("DATABASE_URL", settings.DATABASE_URL)
+
+    # Automatically normalize managed hosting PostgreSQL URLs (e.g. Railway, Render, Supabase)
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+    elif url.startswith("postgresql://"):
+        url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
     
     engine_kwargs: Dict[str, Any] = {
         "echo": settings.DEBUG,

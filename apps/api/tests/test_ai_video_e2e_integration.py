@@ -95,7 +95,7 @@ async def test_text_to_video_e2e_workflow():
         # 3. Asynchronous Worker executes the generation pipeline
         worker_res = await run_video_generation_logic(generation_id=job_id, poll_interval_seconds=0.01)
         assert worker_res["status"] == GenerationStatus.COMPLETED.value
-        assert "mock://" in worker_res["video_url"]
+        assert "ai_video/" in worker_res["video_url"] or "mock://" in worker_res["video_url"]
         assert worker_res["duration_seconds"] == 5.0
 
         # 4. Frontend polls for job completion
@@ -104,7 +104,7 @@ async def test_text_to_video_e2e_workflow():
         completed_data = poll_res.json()
         assert completed_data["status"] == "COMPLETED"
         assert completed_data["progress_percentage"] == 100
-        assert completed_data["storage_key"].startswith("mock://")
+        assert completed_data["storage_key"].startswith(("ai_video/", "mock://"))
         assert completed_data["output_duration"] == 5.0
 
         # 5. User clicks "Save to Media Library"

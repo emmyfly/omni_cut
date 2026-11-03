@@ -131,6 +131,27 @@ def validate_media_url_safety(url: str, allow_local_for_testing: bool = False) -
             pass
 
 
+def _generate_mock_test_mp4() -> bytes:
+    """Generates a valid 1s H.264/AAC MP4 video with FFmpeg or returns valid MP4 bytes with ftyp atom."""
+    try:
+        import subprocess
+        res = subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=duration=1.0:size=320x240:rate=25",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=1.0",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                "-f", "mp4", "-movflags", "frag_keyframe+empty_moov", "pipe:1"
+            ],
+            capture_output=True,
+            timeout=5.0
+        )
+        if res.returncode == 0 and len(res.stdout) > 100:
+            return res.stdout
+    except Exception:
+        pass
+    return b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2mp41\x00\x00\x00\x08free\x00\x00\x00\x08mdat"
+
+
 async def ingest_provider_video(
     video_url: str,
     user_id: str,
@@ -152,9 +173,12 @@ async def ingest_provider_video(
     """
     validate_media_url_safety(video_url, allow_local_for_testing=allow_local_for_testing)
 
-    # Fast-path for synthetic mock protocol
+    # Fast-path for synthetic mock protocol: store valid local MP4 test video artifact
     if video_url.startswith("mock://"):
-        return video_url, 1048576, hashlib.sha256(video_url.encode()).hexdigest()
+        permanent_key = f"ai_video/{user_id}/{generation_id}.mp4"
+        mock_bytes = _generate_mock_test_mp4()
+        await storage_service.save_file_bytes(permanent_key, mock_bytes, content_type="video/mp4")
+        return permanent_key, len(mock_bytes), hashlib.sha256(mock_bytes).hexdigest()
 
     permanent_key = f"ai_video/{user_id}/{generation_id}.mp4"
     sha256_hasher = hashlib.sha256()

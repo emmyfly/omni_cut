@@ -130,3 +130,22 @@ class ModelCapabilityListResponse(BaseModel):
     default_model: str = "gen4_turbo"
 
 
+class ReconciliationRequest(BaseModel):
+    """Payload for manual reconciliation of an UNKNOWN_SUBMISSION job."""
+    resolution: str = Field(..., description="CONFIRMED_FAILED_NO_CHARGE, CONFIRMED_BILLED_UPSTREAM, or CONFIRMED_FOUND_IN_FLIGHT")
+    provider_task_id: Optional[str] = Field(None, description="Runway task ID if found upstream")
+    actual_cost_usd: Optional[float] = Field(None, description="Actual provider cost incurred in USD")
+    notes: Optional[str] = Field(None, description="Operator audit notes")
+
+
+class ReconciliationResponse(BaseModel):
+    """Response returned after manual reconciliation."""
+    generation_id: str
+    status: str
+    resolution: str
+    actual_provider_cost_usd: float
+    reconciled_by: str
+    reconciled_at: str
+    message: str
+
+

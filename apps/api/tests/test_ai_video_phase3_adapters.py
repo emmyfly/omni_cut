@@ -244,7 +244,7 @@ async def test_runway_provider_generate_from_text():
     provider = RunwayAIVideoProvider(api_key="rw_test_key", http_client=mock_client)
     req = TextToVideoRequest(
         prompt="A soaring eagle over the Sahara dunes",
-        model="gen4_turbo",
+        model="gen4.5",
         duration_seconds=5.0,
         aspect_ratio="16:9",
         resolution="720p",
@@ -257,7 +257,7 @@ async def test_runway_provider_generate_from_text():
     assert result.provider == "runway"
     assert result.provider_job_id == "rw_task_abc123"
     assert result.status == "QUEUED"
-    assert result.estimated_cost_usd == Decimal("0.2500")
+    assert result.estimated_cost_usd == Decimal("0.6000")
 
     # Verify HTTP request inspection
     mock_client.request.assert_called_once()
@@ -268,7 +268,7 @@ async def test_runway_provider_generate_from_text():
     assert kwargs["headers"]["Authorization"] == "Bearer rw_test_key"
     assert kwargs["headers"]["X-Runway-Version"] == "2024-11-06"
     assert kwargs["json"]["promptText"] == "A soaring eagle over the Sahara dunes"
-    assert kwargs["json"]["model"] == "gen4_turbo"
+    assert kwargs["json"]["model"] == "gen4.5"
     assert kwargs["json"]["ratio"] == "1280:720"
     assert kwargs["json"]["duration"] == 5
     assert kwargs["json"]["seed"] == 42
@@ -760,7 +760,7 @@ async def test_runway_malformed_response_handling():
     provider = RunwayAIVideoProvider(api_key="rw_key", http_client=mock_client)
     req = TextToVideoRequest(
         prompt="A soaring eagle",
-        model="gen4_turbo",
+        model="gen4.5",
         duration_seconds=5.0,
         aspect_ratio="16:9",
         resolution="720p",

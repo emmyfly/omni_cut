@@ -86,15 +86,15 @@ CAPABILITY_REGISTRY: Dict[str, ModelCapability] = {
         official_doc_reference="OmniCut Internal Architecture",
     ),
 
-    # 2. Runway Gen-4 Turbo (Cost-Optimized Standard)
+    # 2. Runway Gen-4 Turbo (Cost-Optimized Standard - Image-to-Video Only)
     "runway:gen4_turbo": ModelCapability(
         provider_id="runway",
         model_id="gen4_turbo",
         display_name="Runway Gen-4 Turbo",
-        description="High-speed, cost-optimized video generation ($0.05/sec). Silent video stream.",
+        description="High-speed, cost-optimized video generation ($0.05/sec). Image-to-video only.",
         enabled=True,
         tier_access=["creator", "creator_pro", "pro", "studio", "admin"],
-        supports_text_to_video=True,
+        supports_text_to_video=False,
         supports_image_to_video=True,
         supports_video_editing=False,
         max_prompt_length=1000,
@@ -210,6 +210,7 @@ def validate_generation_parameters(
     aspect_ratio: str,
     resolution: str,
     user_tier: str = "creator",
+    generation_mode: Optional[str] = None,
 ) -> ModelCapability:
     """
     Validates generation parameters against server capability registry.
@@ -221,6 +222,18 @@ def validate_generation_parameters(
     
     if not cap.enabled:
         raise ValueError(f"Model '{cap.display_name}' ({model_id}) is temporarily disabled for maintenance.")
+
+    if generation_mode:
+        norm_mode = str(generation_mode).lower().replace("-", "_")
+        if norm_mode in ("text_to_video", "text") and not cap.supports_text_to_video:
+            raise ValueError(
+                f"Model '{cap.display_name}' ({model_id}) does not support text-to-video. "
+                f"It is strictly restricted to image-to-video (POST /v1/image_to_video) and requires a promptImage."
+            )
+        if norm_mode in ("image_to_video", "image") and not cap.supports_image_to_video:
+            raise ValueError(
+                f"Model '{cap.display_name}' ({model_id}) does not support image-to-video."
+            )
     
     norm_tier = (user_tier or "free").lower()
     if norm_tier not in cap.tier_access:

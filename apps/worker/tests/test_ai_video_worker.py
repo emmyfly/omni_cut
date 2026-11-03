@@ -118,7 +118,7 @@ async def test_successful_async_video_generation(worker_db_session):
 
     assert result["status"] == "COMPLETED"
     assert result["generation_id"] == gen_id
-    assert "mock://omnicut-tests/ai-video/" in result["video_url"]
+    assert ("mock://omnicut-tests/ai-video/" in result["video_url"]) or result["video_url"].startswith("ai_video/")
 
     # Verify updated database record
     stmt = select(AIVideoGeneration).where(AIVideoGeneration.id == gen_id)
@@ -129,7 +129,7 @@ async def test_successful_async_video_generation(worker_db_session):
     assert updated.status == GenerationStatus.COMPLETED.value
     assert updated.progress_percentage == 100
     assert updated.provider_job_id.startswith("mock-txt-")
-    assert updated.storage_key.startswith("mock://omnicut-tests/ai-video/")
+    assert updated.storage_key.startswith("mock://omnicut-tests/ai-video/") or updated.storage_key.startswith("ai_video/")
     assert updated.output_duration == 5.0
     assert updated.output_resolution == "1920x1080"
     assert updated.output_file_size > 0

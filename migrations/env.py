@@ -30,9 +30,13 @@ else:
 if not db_url:
     db_url = settings.SQLITE_URL
 
-# Ensure async driver for sqlite if run in online async mode
+# Ensure async driver for sqlite or managed postgres if run in online async mode
 if db_url.startswith("sqlite:///") and not db_url.startswith("sqlite+aiosqlite:///"):
     db_url = db_url.replace("sqlite:///", "sqlite+aiosqlite:///")
+elif db_url.startswith("postgres://"):
+    db_url = db_url.replace("postgres://", "postgresql+asyncpg://", 1)
+elif db_url.startswith("postgresql://"):
+    db_url = db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
 
 config.set_main_option("sqlalchemy.url", db_url)
 

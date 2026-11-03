@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.worker.src.celery_app import celery_app
+from apps.api.src.core.config import settings, load_runtime_secret
 from apps.api.src.db.session import AsyncSessionLocal, get_db
 from apps.api.src.db.models.ai_generation import (
     AIVideoGeneration,
@@ -60,17 +61,43 @@ def register_video_provider(name: str, provider: BaseAIVideoProvider) -> None:
     _ACTIVE_PROVIDERS[name.lower()] = provider
 
 
+def _resolve_runway_api_key() -> Optional[str]:
+    """Resolves Runway API key from settings or runtime secret sources."""
+    key = getattr(settings, "RUNWAY_API_KEY", None)
+    if key and isinstance(key, str) and key.strip():
+        return key.strip()
+    return load_runtime_secret("RUNWAY_API_KEY", "RUNWAY_API_KEY_FILE", "/run/secrets/runway_api_key")
+
+
 def get_video_provider(name: str = "mock") -> BaseAIVideoProvider:
-    """Returns the requested provider instance, defaulting to MockAIVideoProvider."""
+    """
+    Returns the requested provider instance, defaulting to MockAIVideoProvider.
+    Ensures configured secrets (e.g. settings.RUNWAY_API_KEY or container secrets)
+    are passed explicitly to live provider constructors without caching stale credentials
+    across setting updates, while preserving custom registered provider instances.
+    """
     key = (name or "mock").lower()
-    if key not in _ACTIVE_PROVIDERS:
+    if key in _ACTIVE_PROVIDERS:
         if key == "runway":
-            _ACTIVE_PROVIDERS[key] = RunwayAIVideoProvider()
-        elif key in ("google_gemini", "google", "gemini"):
-            _ACTIVE_PROVIDERS[key] = GoogleOmniVideoProvider()
-        else:
-            _ACTIVE_PROVIDERS[key] = MockAIVideoProvider()
-    return _ACTIVE_PROVIDERS[key]
+            configured_key = _resolve_runway_api_key()
+            if getattr(_ACTIVE_PROVIDERS[key], "_api_key", None) == configured_key:
+                return _ACTIVE_PROVIDERS[key]
+            _ACTIVE_PROVIDERS[key] = RunwayAIVideoProvider(api_key=configured_key)
+            return _ACTIVE_PROVIDERS[key]
+        return _ACTIVE_PROVIDERS[key]
+
+    if key == "runway":
+        configured_key = _resolve_runway_api_key()
+        _ACTIVE_PROVIDERS[key] = RunwayAIVideoProvider(api_key=configured_key)
+        return _ACTIVE_PROVIDERS[key]
+    elif key in ("google_gemini", "google", "gemini"):
+        _ACTIVE_PROVIDERS[key] = GoogleOmniVideoProvider()
+        return _ACTIVE_PROVIDERS[key]
+    elif key == "mock":
+        _ACTIVE_PROVIDERS[key] = MockAIVideoProvider()
+        return _ACTIVE_PROVIDERS[key]
+
+    return _ACTIVE_PROVIDERS.get("mock", MockAIVideoProvider())
 
 
 async def _get_db_session() -> Tuple[AsyncSession, Any]:
@@ -185,6 +212,76 @@ async def run_video_generation_logic(
                     "circuit_broken": True,
                 }
 
+            # Emergency Shutdown Handling (AI-V6 Phase 4.1 Section 3)
+            if settings.AI_VIDEO_EMERGENCY_SHUTDOWN:
+                logger.warning("%s Emergency shutdown active. Processing state-specific safeguards.", log_ctx)
+                # 1. QUEUED: never submitted to provider; transition to CANCELLED and release reservation
+                if record.status == GenerationStatus.QUEUED.value:
+                    record.transition_to(
+                        GenerationStatus.CANCELLED.value,
+                        error_code="EMERGENCY_SHUTDOWN",
+                        error_message="Job cancelled due to emergency shutdown before provider submission."
+                    )
+                    await session.commit()
+                    return {"status": GenerationStatus.CANCELLED.value, "generation_id": generation_id, "emergency_shutdown": True}
+
+                # 2. SUBMITTING without provider_job_id: cancel safely
+                if record.status == GenerationStatus.SUBMITTING.value and not record.provider_job_id:
+                    record.transition_to(
+                        GenerationStatus.CANCELLED.value,
+                        error_code="EMERGENCY_SHUTDOWN",
+                        error_message="Submission aborted due to emergency shutdown."
+                    )
+                    await session.commit()
+                    return {"status": GenerationStatus.CANCELLED.value, "generation_id": generation_id, "emergency_shutdown": True}
+
+                # 3. DOWNLOADING / VALIDATING: upstream completed, continue to ingest and bill
+                if record.status in (GenerationStatus.DOWNLOADING.value, GenerationStatus.VALIDATING.value):
+                    logger.info("%s Job is in '%s' during shutdown. Continuing to ingest and deliver asset.", log_ctx, record.status)
+
+                # 4. In-flight with provider_job_id (SUBMITTED, PROCESSING, CANCELLING): attempt cancel handshake
+                elif record.provider_job_id:
+                    logger.info("%s Attempting cancellation handshake for in-flight provider job: %s", log_ctx, record.provider_job_id)
+                    p_inst = provider_override or get_video_provider(record.provider)
+                    try:
+                        cancel_resp = await p_inst.cancel_job(record.provider_job_id)
+                    except VideoProviderJobNotFoundError:
+                        cancel_resp = VideoJobCancelResponse(
+                            provider=p_inst.provider_name,
+                            provider_job_id=record.provider_job_id,
+                            cancelled=True,
+                            cancellation_outcome="CONFIRMED",
+                            message="Provider reported job not found; cancellation confirmed."
+                        )
+                    except Exception as ce:
+                        logger.error("%s Provider cancel handshake failed during emergency shutdown: %s", log_ctx, ce)
+                        cancel_resp = None
+
+                    if cancel_resp and (cancel_resp.cancellation_outcome == "CONFIRMED" or cancel_resp.cancelled is True):
+                        record.transition_to(
+                            GenerationStatus.CANCELLED.value,
+                            error_code="EMERGENCY_SHUTDOWN",
+                            error_message="Cancelled by provider handshake during emergency shutdown."
+                        )
+                        await session.commit()
+                        return {"status": GenerationStatus.CANCELLED.value, "generation_id": generation_id, "emergency_shutdown": True}
+                    elif cancel_resp and cancel_resp.cancellation_outcome == "REJECTED_TOO_LATE":
+                        logger.warning("%s Provider already rendered video during emergency shutdown. Continuing delivery.", log_ctx)
+                    else:
+                        # Ambiguous: preserve quota reservation in CANCELLING
+                        if record.status != GenerationStatus.CANCELLING.value:
+                            record.transition_to(GenerationStatus.CANCELLING.value)
+                        p = dict(record.parameters or {})
+                        p["ambiguous_shutdown"] = True
+                        record.parameters = p
+                        await session.commit()
+                        return {
+                            "status": GenerationStatus.CANCELLING.value,
+                            "generation_id": generation_id,
+                            "ambiguous_shutdown": True,
+                            "reservation_preserved": True,
+                        }
+
             # Check for pre-existing provider job id
             provider_job_id = record.provider_job_id
 
@@ -226,6 +323,64 @@ async def run_video_generation_logic(
                         "circuit_broken": True,
                     }
 
+            # Worker-Side Provider Activation Enforcement (AI-V6 Phase 4.1.1 F-07)
+            norm_provider = (record.provider or "").strip().lower()
+            if not provider_job_id and norm_provider in ("runway", "google_gemini", "google"):
+                if not settings.AI_VIDEO_LIVE_PILOT_ENABLED:
+                    logger.error(
+                        "%s Live provider '%s' blocked by worker guardrail: AI_VIDEO_LIVE_PILOT_ENABLED is False.",
+                        log_ctx, record.provider
+                    )
+                    record.transition_to(
+                        GenerationStatus.FAILED.value,
+                        error_code="PILOT_DISABLED",
+                        error_message=f"Live video provider '{record.provider}' is disabled. AI_VIDEO_LIVE_PILOT_ENABLED is false."
+                    )
+                    await session.commit()
+                    return {
+                        "status": GenerationStatus.FAILED.value,
+                        "generation_id": generation_id,
+                        "error": "PILOT_DISABLED",
+                        "blocked": True,
+                    }
+                elif settings.AI_VIDEO_ACTIVATED_PROVIDER != norm_provider:
+                    logger.error(
+                        "%s Provider '%s' blocked by worker guardrail: Active provider is '%s'.",
+                        log_ctx, record.provider, settings.AI_VIDEO_ACTIVATED_PROVIDER
+                    )
+                    record.transition_to(
+                        GenerationStatus.FAILED.value,
+                        error_code="PROVIDER_NOT_ACTIVATED",
+                        error_message=f"Provider '{record.provider}' is not activated. Active provider: '{settings.AI_VIDEO_ACTIVATED_PROVIDER}'."
+                    )
+                    await session.commit()
+                    return {
+                        "status": GenerationStatus.FAILED.value,
+                        "generation_id": generation_id,
+                        "error": "PROVIDER_NOT_ACTIVATED",
+                        "blocked": True,
+                    }
+                elif norm_provider == "runway":
+                    prov_instance = provider_override or get_video_provider("runway")
+                    try:
+                        if hasattr(prov_instance, "validate_credentials"):
+                            prov_instance.validate_credentials()
+                    except VideoProviderAuthenticationError as auth_err:
+                        logger.error("%s Runway credential validation failed: %s", log_ctx, auth_err)
+                        record.transition_to(
+                            GenerationStatus.FAILED.value,
+                            error_code="INVALID_CREDENTIALS",
+                            error_message="Runway API credentials are missing, malformed, or unconfigured."
+                        )
+                        await session.commit()
+                        return {
+                            "status": GenerationStatus.FAILED.value,
+                            "generation_id": generation_id,
+                            "error": "INVALID_CREDENTIALS",
+                            "error_code": "INVALID_CREDENTIALS",
+                            "blocked": True,
+                        }
+
             # If job is QUEUED, acquire submission lease atomically
             submission_attempt_id = None
             if record.status == GenerationStatus.QUEUED.value:
@@ -257,6 +412,14 @@ async def run_video_generation_logic(
 
     # ── Step 2: External Provider Submission ─────────────────────────────────
     if not provider_job_id:
+        norm_p = (provider_name or "").strip().lower()
+        if norm_p in ("runway", "google_gemini", "google") and not settings.AI_VIDEO_LIVE_PILOT_ENABLED:
+            logger.critical("%s Defense-in-depth: Disallowing live provider dispatch while pilot disabled!", log_ctx)
+            return {"status": GenerationStatus.FAILED.value, "error": "PILOT_DISABLED", "blocked": True}
+        if norm_p in ("runway", "google_gemini", "google") and settings.AI_VIDEO_ACTIVATED_PROVIDER != norm_p:
+            logger.critical("%s Defense-in-depth: Disallowing unactivated provider dispatch!", log_ctx)
+            return {"status": GenerationStatus.FAILED.value, "error": "PROVIDER_NOT_ACTIVATED", "blocked": True}
+
         logger.info("%s Submitting generation request to provider '%s'", log_ctx, provider.provider_name)
         try:
             if generation_mode == GenerationMode.IMAGE_TO_VIDEO.value:
@@ -301,7 +464,7 @@ async def run_video_generation_logic(
                         db_record.provider_job_id = provider_job_id
                         db_record.provider_metadata = submit_resp.raw_metadata
                         await session.commit()
-                    elif db_record.status == GenerationStatus.SUBMITTING.value:
+                    elif db_record.status in (GenerationStatus.SUBMITTING.value, GenerationStatus.UNKNOWN_SUBMISSION.value):
                         db_record.transition_to(GenerationStatus.SUBMITTED.value, progress=10)
                         db_record.provider_job_id = provider_job_id
                         db_record.provider_metadata = submit_resp.raw_metadata
@@ -367,6 +530,7 @@ async def run_video_generation_logic(
 
     # ── Step 3: Transition to PROCESSING ─────────────────────────────────────
     session, gen = await _get_db_session()
+    skip_polling_to_step5 = False
     try:
         stmt = select(AIVideoGeneration).where(AIVideoGeneration.id == generation_id).with_for_update()
         res = await session.execute(stmt)
@@ -377,6 +541,9 @@ async def run_video_generation_logic(
         elif db_record and db_record.status == GenerationStatus.CANCELLING.value:
             # Cancellation was requested, keep as CANCELLING so Step 4 handles provider handshake
             pass
+        elif db_record and db_record.status in (GenerationStatus.DOWNLOADING.value, GenerationStatus.VALIDATING.value):
+            # Already completed upstream; skip polling and proceed directly to download & validation
+            skip_polling_to_step5 = True
         elif db_record and db_record.status in TERMINAL_STATES:
             logger.warning("%s Job reached terminal state '%s' before processing. Aborting task.", log_ctx, db_record.status)
             return {"status": db_record.status, "skipped": True}
@@ -384,14 +551,14 @@ async def run_video_generation_logic(
         await _close_session(session, gen)
 
     # ── Step 4: Status Polling Loop ──────────────────────────────────────────
-    logger.info("%s Beginning provider status polling loop", log_ctx)
+    logger.info("%s Checking provider status polling requirement", log_ctx)
     start_time = time.monotonic()
     consecutive_poll_failures = 0
     max_consecutive_failures = 3
     consecutive_rate_limits = 0
     max_rate_limits = 5
 
-    while True:
+    while not skip_polling_to_step5:
         elapsed = time.monotonic() - start_time
         if elapsed > max_poll_seconds:
             logger.error("%s Polling exceeded maximum deadline of %ss", log_ctx, max_poll_seconds)
@@ -412,6 +579,64 @@ async def run_video_generation_logic(
             return {"status": GenerationStatus.FAILED.value, "error": "PROVIDER_TIMEOUT"}
 
         await asyncio.sleep(poll_interval_seconds)
+
+        # AI-V6 Phase 4.1: Emergency Shutdown Handshake during polling
+        if settings.AI_VIDEO_EMERGENCY_SHUTDOWN:
+            logger.warning("%s Emergency shutdown active during polling. Initiating cancellation handshake.", log_ctx)
+            try:
+                cancel_resp = await provider.cancel_job(provider_job_id)
+            except VideoProviderJobNotFoundError:
+                cancel_resp = VideoJobCancelResponse(
+                    provider=provider.provider_name,
+                    provider_job_id=provider_job_id,
+                    cancelled=True,
+                    cancellation_outcome="CONFIRMED",
+                    message="Provider reported job not found; cancellation treated as confirmed."
+                )
+            except Exception as ce:
+                logger.error("%s Provider cancel call raised exception during shutdown: %s", log_ctx, ce)
+                cancel_resp = None
+
+            if cancel_resp and cancel_resp.cancellation_outcome == "REJECTED_TOO_LATE":
+                logger.warning("%s Provider already rendered video during shutdown. Continuing to deliver asset.", log_ctx)
+                break
+            elif cancel_resp and (cancel_resp.cancellation_outcome == "CONFIRMED" or cancel_resp.cancelled is True):
+                session, gen = await _get_db_session()
+                try:
+                    stmt_c = select(AIVideoGeneration).where(AIVideoGeneration.id == generation_id).with_for_update()
+                    res_c = await session.execute(stmt_c)
+                    rec_c = res_c.scalars().first()
+                    if rec_c and rec_c.status not in TERMINAL_STATES:
+                        rec_c.transition_to(
+                            GenerationStatus.CANCELLED.value,
+                            error_code="EMERGENCY_SHUTDOWN",
+                            error_message="Cancelled via emergency shutdown handshake."
+                        )
+                        await session.commit()
+                finally:
+                    await _close_session(session, gen)
+                return {"status": GenerationStatus.CANCELLED.value, "generation_id": generation_id, "emergency_shutdown": True}
+            else:
+                session, gen = await _get_db_session()
+                try:
+                    stmt_c = select(AIVideoGeneration).where(AIVideoGeneration.id == generation_id).with_for_update()
+                    res_c = await session.execute(stmt_c)
+                    rec_c = res_c.scalars().first()
+                    if rec_c and rec_c.status not in TERMINAL_STATES:
+                        if rec_c.status != GenerationStatus.CANCELLING.value:
+                            rec_c.transition_to(GenerationStatus.CANCELLING.value)
+                        p = dict(rec_c.parameters or {})
+                        p["ambiguous_shutdown"] = True
+                        rec_c.parameters = p
+                        await session.commit()
+                finally:
+                    await _close_session(session, gen)
+                return {
+                    "status": GenerationStatus.CANCELLING.value,
+                    "generation_id": generation_id,
+                    "ambiguous_shutdown": True,
+                    "reservation_preserved": True,
+                }
 
         # Cancellation Handshake Check (Scenario G)
         session, gen = await _get_db_session()
@@ -605,6 +830,11 @@ async def run_video_generation_logic(
 
     # Fetch output result
     result_resp = await provider.get_job_result(provider_job_id)
+    upstream_settled_cost = (
+        result_resp.actual_cost_usd 
+        if (result_resp.actual_cost_usd is not None and result_resp.actual_cost_usd > 0) 
+        else None
+    )
 
     # Ingest ephemeral provider URL into permanent OmniCut storage with SSRF protection
     storage_svc = get_storage_service()
@@ -623,6 +853,14 @@ async def run_video_generation_logic(
             res = await session.execute(stmt)
             db_record = res.scalars().first()
             if db_record and db_record.status not in TERMINAL_STATES:
+                # Upstream generation succeeded; record provider liability despite downstream failure (C-02)
+                cost_to_bill = upstream_settled_cost or db_record.estimated_provider_cost
+                if cost_to_bill is not None and cost_to_bill > 0:
+                    db_record.actual_provider_cost = cost_to_bill
+                    if db_record.exchange_rate:
+                        db_record.converted_amount = AIVideoService.calculate_cost_in_ngn(
+                            cost_to_bill, db_record.exchange_rate
+                        )
                 db_record.transition_to(
                     GenerationStatus.FAILED.value,
                     error_code="OUTPUT_INGESTION_FAILED",
@@ -658,6 +896,14 @@ async def run_video_generation_logic(
             res = await session.execute(stmt)
             db_record = res.scalars().first()
             if db_record and db_record.status not in TERMINAL_STATES:
+                # Upstream generation succeeded; record provider liability despite downstream failure (C-02)
+                cost_to_bill = upstream_settled_cost or db_record.estimated_provider_cost
+                if cost_to_bill is not None and cost_to_bill > 0:
+                    db_record.actual_provider_cost = cost_to_bill
+                    if db_record.exchange_rate:
+                        db_record.converted_amount = AIVideoService.calculate_cost_in_ngn(
+                            cost_to_bill, db_record.exchange_rate
+                        )
                 db_record.transition_to(
                     GenerationStatus.FAILED.value,
                     error_code="OUTPUT_VALIDATION_FAILED",

@@ -1,6 +1,7 @@
 import re
 import uuid
 import logging
+from decimal import Decimal
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +27,8 @@ from apps.api.src.schemas.ai_video import (
     AIVideoCancelResponse,
     ModelCapabilityResponse,
     ModelCapabilityListResponse,
+    ReconciliationRequest,
+    ReconciliationResponse,
 )
 from apps.api.src.ai.capability_registry import (
     list_active_models,
@@ -35,14 +38,53 @@ from apps.api.src.services.ai_video_service import (
     AIVideoService,
     IdempotencyConflictError,
     QuotaExceededError,
+    PilotBudgetExceededError,
+    EmergencyShutdownActiveError,
 )
 from apps.api.src.core.security import get_current_user
 from apps.api.src.core.rate_limit import rate_limit_ai_video
+from apps.api.src.core.config import settings
 from apps.worker.src.tasks.video_gen import generate_ai_video_task
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ai-video", tags=["AI Video Studio"])
+
+
+def check_generation_safety_guardrails(provider: str) -> None:
+    """
+    AI-V6 Phase 4.1 Safety guardrails:
+    1. Blocks all generation if emergency shutdown is active (HTTP 503).
+    2. Blocks live providers if AI_VIDEO_LIVE_PILOT_ENABLED is False (HTTP 503).
+    3. Blocks non-activated providers if a different provider is configured (HTTP 400).
+    """
+    if settings.AI_VIDEO_EMERGENCY_SHUTDOWN:
+        logger.warning("Generation rejected: AI_VIDEO_EMERGENCY_SHUTDOWN is active")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI video generation is temporarily disabled due to emergency shutdown."
+        )
+
+    norm_provider = (provider or "").strip().lower()
+    if norm_provider in ("runway", "google_gemini", "google"):
+        if not settings.AI_VIDEO_LIVE_PILOT_ENABLED:
+            logger.warning(
+                "Generation rejected: Live provider '%s' requested but AI_VIDEO_LIVE_PILOT_ENABLED is False",
+                norm_provider
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Live video provider '{provider}' is disabled. AI_VIDEO_LIVE_PILOT_ENABLED is false."
+            )
+        if settings.AI_VIDEO_ACTIVATED_PROVIDER != norm_provider:
+            logger.warning(
+                "Generation rejected: Provider '%s' requested but activated provider is '%s'",
+                norm_provider, settings.AI_VIDEO_ACTIVATED_PROVIDER
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Provider '{provider}' is not currently activated. Active provider: '{settings.AI_VIDEO_ACTIVATED_PROVIDER}'."
+            )
 
 
 @router.get(
@@ -106,23 +148,8 @@ async def generate_text_to_video(
     Submits an asynchronous text-to-video generation request.
     Enforces server-side quota, idempotency deduplication, and project ownership.
     """
-    # Server-side capability validation
-    try:
-        validate_generation_parameters(
-            payload.provider,
-            payload.model,
-            payload.duration_seconds,
-            payload.aspect_ratio,
-            payload.resolution,
-            user_tier=current_user.tier,
-        )
-    except ValueError as ve:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
-    if payload.project_id:
-        p_stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
-        p_res = await db.execute(p_stmt)
-        if not p_res.scalar_one_or_none():
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found or access denied")
+    # Phase 4.1 Safety guardrails
+    check_generation_safety_guardrails(payload.provider)
 
     # Server-side capability validation
     try:
@@ -133,9 +160,16 @@ async def generate_text_to_video(
             payload.aspect_ratio,
             payload.resolution,
             user_tier=current_user.tier,
+            generation_mode="text_to_video",
         )
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
+
+    if payload.project_id:
+        p_stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
+        p_res = await db.execute(p_stmt)
+        if not p_res.scalar_one_or_none():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found or access denied")
 
     try:
         generation, created = await AIVideoService.reserve_and_create_generation(
@@ -156,6 +190,10 @@ async def generate_text_to_video(
         )
         await db.commit()
         await db.refresh(generation)
+    except EmergencyShutdownActiveError as e:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
+    except PilotBudgetExceededError as e:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(e))
     except IdempotencyConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except QuotaExceededError as e:
@@ -200,6 +238,9 @@ async def generate_image_to_video(
     Submits an asynchronous image-to-video generation request.
     Verifies source image asset ownership and MIME type to guard against unauthorized access and SSRF.
     """
+    # Phase 4.1 Safety guardrails
+    check_generation_safety_guardrails(payload.provider)
+
     # Verify input image exists, is owned by creator, and has valid image MIME type
     a_stmt = select(Asset).where(Asset.id == payload.image_asset_id, Asset.user_id == current_user.id)
     a_res = await db.execute(a_stmt)
@@ -224,6 +265,7 @@ async def generate_image_to_video(
             payload.aspect_ratio,
             payload.resolution,
             user_tier=current_user.tier,
+            generation_mode="image_to_video",
         )
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
@@ -248,6 +290,10 @@ async def generate_image_to_video(
         )
         await db.commit()
         await db.refresh(generation)
+    except EmergencyShutdownActiveError as e:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
+    except PilotBudgetExceededError as e:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(e))
     except IdempotencyConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except QuotaExceededError as e:
@@ -493,4 +539,50 @@ async def save_generation_to_library(
         status=asset.status,
         created_at=asset.created_at,
     )
+
+
+@router.post(
+    "/{generation_id}/reconcile",
+    response_model=ReconciliationResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def reconcile_unknown_submission_route(
+    generation_id: str,
+    payload: ReconciliationRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Manual operator reconciliation procedure for jobs trapped in UNKNOWN_SUBMISSION.
+    Admin privilege required. Never automatically resubmits ambiguous jobs.
+    """
+    if (current_user.tier or "").lower() != "admin" and not getattr(current_user, "is_superuser", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrative privileges required to reconcile ambiguous video submissions."
+        )
+
+    try:
+        cost = Decimal(str(payload.actual_cost_usd)) if payload.actual_cost_usd is not None else None
+        record = await AIVideoService.reconcile_unknown_submission(
+            db,
+            generation_id=generation_id,
+            admin_user_id=current_user.id,
+            resolution=payload.resolution,
+            provider_task_id=payload.provider_task_id,
+            actual_cost_usd=cost,
+            notes=payload.notes,
+        )
+        params = record.parameters or {}
+        return ReconciliationResponse(
+            generation_id=record.id,
+            status=record.status,
+            resolution=params.get("reconciliation_resolution", payload.resolution),
+            actual_provider_cost_usd=float(record.actual_provider_cost or Decimal("0.0")),
+            reconciled_by=params.get("reconciled_by", current_user.id),
+            reconciled_at=params.get("reconciled_at", ""),
+            message=f"Generation '{record.id}' reconciled successfully to status '{record.status}'."
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
 

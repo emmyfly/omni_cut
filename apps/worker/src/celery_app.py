@@ -1,6 +1,10 @@
 import os
+import logging
+from typing import Optional
 from celery import Celery
+from celery.signals import after_setup_logger, after_setup_task_logger
 from apps.worker.src.config import worker_settings
+from apps.api.src.core.logging_sanitizer import SecretRedactionFilter
 
 broker_url = worker_settings.CELERY_BROKER_URL or worker_settings.REDIS_URL
 backend_url = worker_settings.CELERY_RESULT_BACKEND or worker_settings.REDIS_URL
@@ -46,3 +50,38 @@ celery_app.conf.update(
     redis_socket_timeout=5.0,
     redis_retry_on_timeout=True,
 )
+
+
+# ------------------------------------------------------------------------------
+# Celery Worker Observability & Secret Redaction (AI-V6 Phase 4.1.1 F-12)
+# ------------------------------------------------------------------------------
+
+def _attach_redaction_filter(target_logger: Optional[logging.Logger] = None) -> None:
+    """Attaches SecretRedactionFilter to the given logger and its handlers idempotently."""
+    if not target_logger:
+        return
+    if not any(isinstance(f, SecretRedactionFilter) for f in target_logger.filters):
+        target_logger.addFilter(SecretRedactionFilter())
+    for h in list(target_logger.handlers):
+        if not any(isinstance(f, SecretRedactionFilter) for f in h.filters):
+            h.addFilter(SecretRedactionFilter())
+
+
+@after_setup_logger.connect
+def on_after_setup_celery_logger(logger=None, **kwargs) -> None:
+    """Ensures Celery main worker logger redacts secrets."""
+    _attach_redaction_filter(logger)
+    _attach_redaction_filter(logging.getLogger())
+
+
+@after_setup_task_logger.connect
+def on_after_setup_celery_task_logger(logger=None, **kwargs) -> None:
+    """Ensures Celery task logger redacts secrets."""
+    _attach_redaction_filter(logger)
+
+
+# Immediate initialization for module import and test environments
+for _logger_name in ("celery", "celery.task", "celery.worker", "apps.worker"):
+    _attach_redaction_filter(logging.getLogger(_logger_name))
+_attach_redaction_filter(logging.getLogger())
+
