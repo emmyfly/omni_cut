@@ -17,7 +17,7 @@ from apps.api.src.schemas.template import (
     InstantiateTemplateRequest,
     InstantiateTemplateResponse
 )
-from apps.api.src.core.security import get_current_user
+from apps.api.src.core.security import get_current_user, get_optional_user
 from apps.worker.src.media.template_engine import TemplateEngine, BUILT_IN_TEMPLATES
 from packages.timeline_spec.src.timeline_schema import TimelineData
 
@@ -29,7 +29,7 @@ async def list_templates(
     category: Optional[str] = Query(None, description="Filter by category"),
     aspect_ratio: Optional[str] = Query(None, description="Filter by aspect ratio"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: Optional[User] = Depends(get_optional_user)
 ):
     """
     Lists all available templates: both built-in system templates
@@ -61,9 +61,14 @@ async def list_templates(
         ))
 
     # 2. Collect user-saved custom templates
-    stmt = select(VideoTemplate).where(
-        (VideoTemplate.user_id == current_user.id) | (VideoTemplate.is_system == True)
-    ).order_by(desc(VideoTemplate.created_at))
+    if current_user:
+        stmt = select(VideoTemplate).where(
+            (VideoTemplate.user_id == current_user.id) | (VideoTemplate.is_system == True)
+        ).order_by(desc(VideoTemplate.created_at))
+    else:
+        stmt = select(VideoTemplate).where(
+            VideoTemplate.is_system == True
+        ).order_by(desc(VideoTemplate.created_at))
 
     if category:
         stmt = stmt.where(VideoTemplate.category == category)
@@ -97,7 +102,7 @@ async def list_templates(
 async def get_template(
     template_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: Optional[User] = Depends(get_optional_user)
 ):
     """
     Retrieves full details and placeholder schema for a template.
@@ -122,10 +127,16 @@ async def get_template(
         )
 
     # Check user templates in database
-    stmt = select(VideoTemplate).where(
-        VideoTemplate.id == template_id,
-        (VideoTemplate.user_id == current_user.id) | (VideoTemplate.is_system == True)
-    )
+    if current_user:
+        stmt = select(VideoTemplate).where(
+            VideoTemplate.id == template_id,
+            (VideoTemplate.user_id == current_user.id) | (VideoTemplate.is_system == True)
+        )
+    else:
+        stmt = select(VideoTemplate).where(
+            VideoTemplate.id == template_id,
+            VideoTemplate.is_system == True
+        )
     res = await db.execute(stmt)
     tmpl = res.scalar_one_or_none()
     if not tmpl:

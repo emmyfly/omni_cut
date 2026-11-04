@@ -93,6 +93,31 @@ async def get_current_user(
     return user
 
 
+async def get_optional_user(
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db)
+) -> Optional[User]:
+    """Returns authenticated user if valid token provided; returns dev_user in non-production; None in production for guest access."""
+    if not token:
+        if not settings.REQUIRE_AUTH and settings.ENVIRONMENT != "production":
+            stmt = select(User).where(User.email == "dev@omnicut.africa")
+            result = await db.execute(stmt)
+            return result.scalar_one_or_none()
+        return None
+
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        user_id: str = payload.get("sub")
+        if user_id is None:
+            return None
+    except JWTError:
+        return None
+
+    stmt = select(User).where(User.id == user_id)
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none()
+
+
 async def require_admin(
     current_user: User = Depends(get_current_user)
 ) -> User:

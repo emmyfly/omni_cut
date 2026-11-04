@@ -108,6 +108,8 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:5173",
+        "https://omni-cut.vercel.app",
+        "https://omnicut.vercel.app",
     ]
     CORS_ALLOW_CREDENTIALS: bool = True
 
