@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field, ConfigDict
 
 
 class AssetInitUploadRequest(BaseModel):
-    project_id: str
+    project_id: Optional[str] = ""
     file_name: str
     file_size_bytes: int = Field(..., gt=0)
     mime_type: str

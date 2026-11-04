@@ -23,7 +23,10 @@ def create_engine_and_session(db_url: str = None):
     }
 
     # PostgreSQL enterprise connection pooling
-    if "postgresql" in url.lower():
+    if "pooler" in url.lower() or "supabase" in url.lower():
+        from sqlalchemy.pool import NullPool
+        engine_kwargs["poolclass"] = NullPool
+    elif "postgresql" in url.lower():
         engine_kwargs.update({
             "pool_size": settings.DB_POOL_SIZE,
             "max_overflow": settings.DB_MAX_OVERFLOW,

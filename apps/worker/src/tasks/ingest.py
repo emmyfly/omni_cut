@@ -41,10 +41,15 @@ async def run_ingestion_logic(asset_id: str, job_id: str, session=None):
             raw_input_path = os.path.join(temp_dir, f"raw_{asset.file_name}")
             await storage.download_to_file(asset.storage_key, raw_input_path)
 
+            is_image = (
+                (asset.mime_type and asset.mime_type.startswith("image/")) or
+                any(asset.file_name.lower().endswith(ext) for ext in [".jpg", ".jpeg", ".png", ".webp", ".gif"])
+            )
+
             # Step 1: Probe metadata
-            logger.info(f"Running ffprobe inspection on asset {asset_id}")
+            logger.info(f"Running ffprobe inspection on asset {asset_id} (is_image={is_image})")
             probe_info = FFmpegEngine.inspect(raw_input_path)
-            if not probe_info.get("video_codec") and not probe_info.get("audio_codec"):
+            if not is_image and not probe_info.get("video_codec") and not probe_info.get("audio_codec"):
                 raise FFmpegError("The file does not contain valid video or audio streams.")
 
             if job:
@@ -63,35 +68,51 @@ async def run_ingestion_logic(asset_id: str, job_id: str, session=None):
             except Exception as thumb_err:
                 logger.warning(f"Thumbnail generation skipped: {thumb_err}")
 
-            # Step 3: Generate 720p proxy video
-            proxy_filename = f"{asset.id}_proxy.mp4"
-            local_proxy_path = os.path.join(temp_dir, proxy_filename)
-            logger.info(f"Generating 720p proxy for asset {asset_id}")
-            FFmpegEngine.generate_proxy(raw_input_path, local_proxy_path, target_height=720)
+            proxy_storage_key = None
+            waveform_data = None
+            waveform_storage_key = None
 
-            proxy_storage_key = f"projects/{asset.project_id or 'library'}/proxies/{proxy_filename}"
-            await storage.save_local_file(proxy_storage_key, local_proxy_path, content_type="video/mp4")
-            if job:
-                job.progress_percentage = 70
-                await session.commit()
+            if not is_image:
+                # Step 3: Generate 720p proxy video
+                proxy_filename = f"{asset.id}_proxy.mp4"
+                local_proxy_path = os.path.join(temp_dir, proxy_filename)
+                try:
+                    logger.info(f"Generating 720p proxy for asset {asset_id}")
+                    FFmpegEngine.generate_proxy(raw_input_path, local_proxy_path, target_height=720)
+                    proxy_storage_key = f"projects/{asset.project_id or 'library'}/proxies/{proxy_filename}"
+                    await storage.save_local_file(proxy_storage_key, local_proxy_path, content_type="video/mp4")
+                except Exception as proxy_err:
+                    logger.warning(f"Proxy generation skipped: {proxy_err}")
 
-            # Step 4: Extract waveform peaks
-            waveform_filename = f"{asset.id}_waveform.json"
-            local_waveform_path = os.path.join(temp_dir, waveform_filename)
-            logger.info(f"Extracting waveform peaks for asset {asset_id}")
-            waveform_data = FFmpegEngine.extract_waveform_peaks(raw_input_path, local_waveform_path)
+                if job:
+                    job.progress_percentage = 70
+                    await session.commit()
 
-            waveform_storage_key = f"projects/{asset.project_id or 'library'}/waveforms/{waveform_filename}"
-            await storage.save_local_file(waveform_storage_key, local_waveform_path, content_type="application/json")
+                # Step 4: Extract waveform peaks if audio stream exists
+                if probe_info.get("audio_codec"):
+                    waveform_filename = f"{asset.id}_waveform.json"
+                    local_waveform_path = os.path.join(temp_dir, waveform_filename)
+                    try:
+                        logger.info(f"Extracting waveform peaks for asset {asset_id}")
+                        waveform_data = FFmpegEngine.extract_waveform_peaks(raw_input_path, local_waveform_path)
+                        waveform_storage_key = f"projects/{asset.project_id or 'library'}/waveforms/{waveform_filename}"
+                        await storage.save_local_file(waveform_storage_key, local_waveform_path, content_type="application/json")
+                    except Exception as wave_err:
+                        logger.warning(f"Waveform generation skipped: {wave_err}")
+            else:
+                # Still images: thumbnail serves as the preview proxy, default 5s duration
+                proxy_storage_key = thumb_storage_key or asset.storage_key
+                if probe_info.get("duration", 0.0) <= 0.0:
+                    probe_info["duration"] = 5.0
 
             # Update asset record
-            asset.duration_seconds = probe_info["duration"]
-            asset.width = probe_info["width"]
-            asset.height = probe_info["height"]
-            asset.fps = probe_info["fps"]
-            asset.video_codec = probe_info["video_codec"]
-            asset.audio_codec = probe_info["audio_codec"]
-            asset.audio_sample_rate = probe_info["audio_sample_rate"]
+            asset.duration_seconds = probe_info.get("duration", 5.0 if is_image else 0.0)
+            asset.width = probe_info.get("width")
+            asset.height = probe_info.get("height")
+            asset.fps = probe_info.get("fps") or (25.0 if is_image else None)
+            asset.video_codec = probe_info.get("video_codec") or ("image" if is_image else None)
+            asset.audio_codec = probe_info.get("audio_codec")
+            asset.audio_sample_rate = probe_info.get("audio_sample_rate")
             asset.thumbnail_storage_key = thumb_storage_key
             asset.proxy_storage_key = proxy_storage_key
             asset.waveform_storage_key = waveform_storage_key

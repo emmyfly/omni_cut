@@ -1,4 +1,5 @@
 import uuid
+from typing import Optional
 from sqlalchemy import String, Integer, ForeignKey, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from apps.api.src.db.base import Base, TimestampMixin
@@ -12,7 +13,7 @@ class Job(Base, TimestampMixin):
         primary_key=True, 
         default=lambda: str(uuid.uuid4())
     )
-    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
     
     # Task category: INGEST, PROXY, WAVEFORM, TRANSCRIBE, SILENCE_DETECT, RENDER
     task_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)

@@ -148,12 +148,19 @@ class Settings(BaseSettings):
     RENDER_JOB_TIMEOUT_SECONDS: int = int(os.getenv("RENDER_JOB_TIMEOUT_SECONDS", "1800"))
     AI_REQUEST_TIMEOUT_SECONDS: int = int(os.getenv("AI_REQUEST_TIMEOUT_SECONDS", "120"))
     MAX_UPLOAD_SIZE_BYTES: int = int(os.getenv("MAX_UPLOAD_SIZE_BYTES", str(2 * 1024 * 1024 * 1024)))  # 2 GB limit default
-    ALLOWED_VIDEO_EXTENSIONS: List[str] = [".mp4", ".mov", ".webm", ".mkv"]
+    ALLOWED_VIDEO_EXTENSIONS: List[str] = [
+        ".mp4", ".mov", ".webm", ".mkv",
+        ".jpg", ".jpeg", ".png", ".webp", ".gif"
+    ]
     ALLOWED_VIDEO_MIME_TYPES: List[str] = [
         "video/mp4",
         "video/quicktime",
         "video/webm",
         "video/x-matroska",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
         "application/octet-stream"
     ]
     MAX_RENDER_DURATION_SECONDS: int = int(os.getenv("MAX_RENDER_DURATION_SECONDS", "1800"))  # 30 min maximum timeline
