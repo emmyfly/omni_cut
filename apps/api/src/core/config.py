@@ -1,7 +1,7 @@
 import os
 import json
 from decimal import Decimal
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Union
 from urllib.parse import urlsplit
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     # --------------------------------------------------------------------------
     # 6. CORS & Origins
     # --------------------------------------------------------------------------
-    CORS_ORIGINS: List[str] = [
+    CORS_ORIGINS: Union[List[str], str] = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:5173",
@@ -117,10 +117,17 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             v = v.strip()
             if not v:
-                return []
+                return [
+                    "http://localhost:3000",
+                    "http://127.0.0.1:3000",
+                    "http://localhost:5173",
+                    "*"
+                ]
             if v.startswith("[") and v.endswith("]"):
                 try:
-                    return json.loads(v)
+                    res = json.loads(v)
+                    if isinstance(res, list):
+                        return [str(item).strip() for item in res if item]
                 except Exception:
                     pass
             return [origin.strip() for origin in v.split(",") if origin.strip()]
