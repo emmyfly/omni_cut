@@ -1,4 +1,5 @@
 import uuid
+import logging
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,8 @@ from apps.api.src.schemas.template import (
 from apps.api.src.core.security import get_current_user, get_optional_user
 from apps.worker.src.media.template_engine import TemplateEngine, BUILT_IN_TEMPLATES
 from packages.timeline_spec.src.timeline_schema import TimelineData
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/templates", tags=["Templates & Creator Workflows"])
 
@@ -61,39 +64,42 @@ async def list_templates(
         ))
 
     # 2. Collect user-saved custom templates
-    if current_user:
-        stmt = select(VideoTemplate).where(
-            (VideoTemplate.user_id == current_user.id) | (VideoTemplate.is_system == True)
-        ).order_by(desc(VideoTemplate.created_at))
-    else:
-        stmt = select(VideoTemplate).where(
-            VideoTemplate.is_system == True
-        ).order_by(desc(VideoTemplate.created_at))
+    try:
+        if current_user:
+            stmt = select(VideoTemplate).where(
+                (VideoTemplate.user_id == current_user.id) | (VideoTemplate.is_system == True)
+            ).order_by(desc(VideoTemplate.created_at))
+        else:
+            stmt = select(VideoTemplate).where(
+                VideoTemplate.is_system == True
+            ).order_by(desc(VideoTemplate.created_at))
 
-    if category:
-        stmt = stmt.where(VideoTemplate.category == category)
-    if aspect_ratio:
-        stmt = stmt.where(VideoTemplate.recommended_aspect_ratio == aspect_ratio)
+        if category:
+            stmt = stmt.where(VideoTemplate.category == category)
+        if aspect_ratio:
+            stmt = stmt.where(VideoTemplate.recommended_aspect_ratio == aspect_ratio)
 
-    db_res = await db.execute(stmt)
-    custom_templates = db_res.scalars().all()
+        db_res = await db.execute(stmt)
+        custom_templates = db_res.scalars().all()
 
-    for ct in custom_templates:
-        results.append(TemplateResponse(
-            id=ct.id,
-            title=ct.title,
-            category=ct.category,
-            description=ct.description,
-            thumbnail_url=ct.thumbnail_url,
-            recommended_aspect_ratio=ct.recommended_aspect_ratio,
-            recommended_duration_seconds=ct.recommended_duration_seconds,
-            tags=ct.tags or [],
-            placeholders=ct.placeholders or [],
-            tracks_template=ct.tracks_template or {},
-            is_system=ct.is_system,
-            brand_overrides_supported=ct.brand_overrides_supported,
-            user_id=ct.user_id
-        ))
+        for ct in custom_templates:
+            results.append(TemplateResponse(
+                id=ct.id,
+                title=ct.title,
+                category=ct.category,
+                description=ct.description,
+                thumbnail_url=ct.thumbnail_url,
+                recommended_aspect_ratio=ct.recommended_aspect_ratio,
+                recommended_duration_seconds=ct.recommended_duration_seconds,
+                tags=ct.tags or [],
+                placeholders=ct.placeholders or [],
+                tracks_template=ct.tracks_template or {},
+                is_system=ct.is_system,
+                brand_overrides_supported=ct.brand_overrides_supported,
+                user_id=ct.user_id
+            ))
+    except Exception as ex:
+        logger.warning(f"Could not load custom templates from database: {ex}")
 
     return results
 

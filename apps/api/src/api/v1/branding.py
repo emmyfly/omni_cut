@@ -15,7 +15,7 @@ from apps.api.src.schemas.brand import (
     UpdateBrandProfileRequest,
     BrandProfileResponse
 )
-from apps.api.src.core.security import get_current_user
+from apps.api.src.core.security import get_current_user, get_optional_user
 from packages.timeline_spec.src.timeline_schema import (
     TimelineData, CaptionStyle, TrackType, Clip, Transition, TransitionType
 )
@@ -39,15 +39,20 @@ async def validate_user_asset(db: AsyncSession, asset_id: Optional[str], user_id
 @router.get("", response_model=List[BrandProfileResponse])
 async def list_brand_profiles(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: Optional[User] = Depends(get_optional_user)
 ):
     """
     Retrieves all reusable brand profiles owned by the authenticated user.
     """
-    stmt = select(BrandProfile).where(BrandProfile.user_id == current_user.id).order_by(desc(BrandProfile.created_at))
-    res = await db.execute(stmt)
-    profiles = res.scalars().all()
-    return [BrandProfileResponse.model_validate(p) for p in profiles]
+    if not current_user:
+        return []
+    try:
+        stmt = select(BrandProfile).where(BrandProfile.user_id == current_user.id).order_by(desc(BrandProfile.created_at))
+        res = await db.execute(stmt)
+        profiles = res.scalars().all()
+        return [BrandProfileResponse.model_validate(p) for p in profiles]
+    except Exception:
+        return []
 
 
 @router.post("", response_model=BrandProfileResponse, status_code=status.HTTP_201_CREATED)

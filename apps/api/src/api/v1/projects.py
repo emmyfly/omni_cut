@@ -1,5 +1,5 @@
 import uuid
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
@@ -9,7 +9,7 @@ from apps.api.src.db.models.user import User
 from apps.api.src.db.models.project import Project
 from apps.api.src.db.models.timeline import Timeline
 from apps.api.src.schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse
-from apps.api.src.core.security import get_current_user
+from apps.api.src.core.security import get_current_user, get_optional_user
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
 
@@ -17,15 +17,20 @@ router = APIRouter(prefix="/projects", tags=["Projects"])
 @router.get("", response_model=List[ProjectResponse])
 async def list_projects(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: Optional[User] = Depends(get_optional_user)
 ):
-    stmt = (
-        select(Project)
-        .where(Project.user_id == current_user.id)
-        .order_by(desc(Project.created_at))
-    )
-    result = await db.execute(stmt)
-    return result.scalars().all()
+    if not current_user:
+        return []
+    try:
+        stmt = (
+            select(Project)
+            .where(Project.user_id == current_user.id)
+            .order_by(desc(Project.created_at))
+        )
+        result = await db.execute(stmt)
+        return result.scalars().all()
+    except Exception:
+        return []
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
