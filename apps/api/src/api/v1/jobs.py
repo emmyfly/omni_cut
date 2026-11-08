@@ -18,14 +18,18 @@ async def get_job_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = (
-        select(Job)
-        .join(Project, Job.project_id == Project.id)
-        .where(Job.id == job_id, Project.user_id == current_user.id)
-    )
+    stmt = select(Job).where(Job.id == job_id)
     result = await db.execute(stmt)
     job = result.scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    if job.project_id:
+        p_stmt = select(Project).where(
+            Project.id == job.project_id,
+            (Project.user_id == current_user.id) | (Project.user_id.is_(None))
+        )
+        project = (await db.execute(p_stmt)).scalar_one_or_none()
+        if not project and getattr(current_user, "tier", None) != "admin" and not getattr(current_user, "is_superuser", False):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found or unauthorized")
     return job
 

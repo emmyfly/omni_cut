@@ -47,7 +47,7 @@ async def list_brand_profiles(
     if not current_user:
         return []
     try:
-        stmt = select(BrandProfile).where(BrandProfile.user_id == current_user.id).order_by(desc(BrandProfile.created_at))
+        stmt = select(BrandProfile).where((BrandProfile.user_id == current_user.id) | (BrandProfile.user_id.is_(None))).order_by(desc(BrandProfile.created_at))
         res = await db.execute(stmt)
         profiles = res.scalars().all()
         return [BrandProfileResponse.model_validate(p) for p in profiles]
@@ -94,7 +94,7 @@ async def get_brand_profile(
     """
     Retrieves a single brand profile.
     """
-    stmt = select(BrandProfile).where(BrandProfile.id == profile_id, BrandProfile.user_id == current_user.id)
+    stmt = select(BrandProfile).where(BrandProfile.id == profile_id, (BrandProfile.user_id == current_user.id) | (BrandProfile.user_id.is_(None)))
     profile = (await db.execute(stmt)).scalar_one_or_none()
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brand profile not found")
@@ -111,7 +111,7 @@ async def update_brand_profile(
     """
     Updates an existing brand profile.
     """
-    stmt = select(BrandProfile).where(BrandProfile.id == profile_id, BrandProfile.user_id == current_user.id)
+    stmt = select(BrandProfile).where(BrandProfile.id == profile_id, (BrandProfile.user_id == current_user.id) | (BrandProfile.user_id.is_(None)))
     profile = (await db.execute(stmt)).scalar_one_or_none()
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brand profile not found")
@@ -151,7 +151,7 @@ async def delete_brand_profile(
     """
     Deletes a brand profile.
     """
-    stmt = select(BrandProfile).where(BrandProfile.id == profile_id, BrandProfile.user_id == current_user.id)
+    stmt = select(BrandProfile).where(BrandProfile.id == profile_id, (BrandProfile.user_id == current_user.id) | (BrandProfile.user_id.is_(None)))
     profile = (await db.execute(stmt)).scalar_one_or_none()
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brand profile not found")
@@ -172,12 +172,12 @@ async def apply_brand_to_project(
     Applies brand identity (colors, fonts, logo, intro/outro) to an existing project timeline.
     Non-destructively creates a new version of the timeline.
     """
-    b_stmt = select(BrandProfile).where(BrandProfile.id == profile_id, BrandProfile.user_id == current_user.id)
+    b_stmt = select(BrandProfile).where(BrandProfile.id == profile_id, (BrandProfile.user_id == current_user.id) | (BrandProfile.user_id.is_(None)))
     profile = (await db.execute(b_stmt)).scalar_one_or_none()
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brand profile not found")
 
-    p_stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+    p_stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
     project = (await db.execute(p_stmt)).scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")

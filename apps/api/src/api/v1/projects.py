@@ -129,7 +129,7 @@ async def get_project(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+    stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
     result = await db.execute(stmt)
     project = result.scalar_one_or_none()
     if not project:
@@ -144,7 +144,7 @@ async def update_project(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+    stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
     result = await db.execute(stmt)
     project = result.scalar_one_or_none()
     if not project:
@@ -165,7 +165,7 @@ async def delete_project(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+    stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
     result = await db.execute(stmt)
     project = result.scalar_one_or_none()
     if not project:
