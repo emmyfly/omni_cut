@@ -6,8 +6,16 @@ from celery.signals import after_setup_logger, after_setup_task_logger
 from apps.worker.src.config import worker_settings
 from apps.api.src.core.logging_sanitizer import SecretRedactionFilter
 
-broker_url = worker_settings.CELERY_BROKER_URL or worker_settings.REDIS_URL
-backend_url = worker_settings.CELERY_RESULT_BACKEND or worker_settings.REDIS_URL
+def _normalize_rediss_url(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return url
+    if url.startswith("rediss://") and "ssl_cert_reqs" not in url:
+        sep = "&" if "?" in url else "?"
+        return f"{url}{sep}ssl_cert_reqs=CERT_NONE"
+    return url
+
+broker_url = _normalize_rediss_url(worker_settings.CELERY_BROKER_URL or worker_settings.REDIS_URL)
+backend_url = _normalize_rediss_url(worker_settings.CELERY_RESULT_BACKEND or worker_settings.REDIS_URL)
 
 celery_app = Celery(
     "omnicut_worker",
