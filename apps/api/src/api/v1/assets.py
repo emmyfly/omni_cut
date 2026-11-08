@@ -180,7 +180,7 @@ async def enrich_asset_response(asset: Asset, storage) -> AssetResponse:
 async def init_upload(
     payload: AssetInitUploadRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user)
+    current_user: User = Depends(get_current_user)
 ):
     """
     Validates media specifications, verifies ownership, and returns pre-signed/direct upload instructions.
@@ -190,10 +190,18 @@ async def init_upload(
 
     # Verify project if provided
     if payload.project_id and payload.project_id.strip():
-        stmt = select(Project).where(Project.id == payload.project_id.strip(), Project.user_id == effective_user.id)
-        result = await db.execute(stmt)
-        project = result.scalar_one_or_none()
-        project_id = project.id if project else None
+        if payload.project_id.strip() == "library":
+            project_id = None
+        else:
+            stmt = select(Project).where(
+                Project.id == payload.project_id.strip(),
+                (Project.user_id == effective_user.id) | (Project.user_id.is_(None))
+            )
+            result = await db.execute(stmt)
+            project = result.scalar_one_or_none()
+            if not project:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found or unauthorized")
+            project_id = project.id
     else:
         project_id = None
 
@@ -289,7 +297,7 @@ async def upload_direct_stream(
     asset_id: str,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user)
+    current_user: User = Depends(get_current_user)
 ):
     """
     Direct streaming upload for single-file ingestion without buffering entire file in memory.

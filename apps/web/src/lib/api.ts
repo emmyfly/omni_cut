@@ -8,7 +8,25 @@ import {
   AIVideoCancelResponse
 } from "../types/ai_video";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+
+export function getAssetMediaUrl(asset: { id: string; proxy_url?: string | null; thumbnail_url?: string | null }): string {
+  if (asset.proxy_url) {
+    if (asset.proxy_url.startsWith("http://") || asset.proxy_url.startsWith("https://")) {
+      return asset.proxy_url;
+    }
+    const root = API_BASE.replace(/\/api\/v1\/?$/, "");
+    return `${root}${asset.proxy_url.startsWith("/") ? "" : "/"}${asset.proxy_url}`;
+  }
+  return `${API_BASE}/assets/${asset.id}/preview`;
+}
+
+export function isImageAsset(asset?: { mime_type?: string | null; file_name?: string | null } | null): boolean {
+  if (!asset) return false;
+  if (asset.mime_type && asset.mime_type.toLowerCase().startsWith("image/")) return true;
+  if (asset.file_name && /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(asset.file_name)) return true;
+  return false;
+}
 
 export async function fetchProjects(): Promise<Project[]> {
   const res = await fetch(`${API_BASE}/projects`, { cache: "no-store" });

@@ -55,7 +55,9 @@ import {
   apiTrimClip,
   apiToggleMute,
   apiUpdateCanvas,
-  EditPlanResponse
+  EditPlanResponse,
+  getAssetMediaUrl,
+  isImageAsset
 } from "../../../lib/api";
 import { Asset, Clip, Track } from "../../../types/timeline";
 
@@ -91,6 +93,7 @@ export default function VideoEditorPage() {
     setSelectedClipId,
     setActiveTool,
     addClipToTrack,
+    assignAssetToClip,
     splitClipAtPlayhead,
     deleteSelectedClip,
     trimClip,
@@ -156,7 +159,7 @@ export default function VideoEditorPage() {
     (c) => currentTime >= c.timeline_in && currentTime < c.timeline_out
   ) || (selectedClipId ? videoTrack?.clips.find((c) => c.id === selectedClipId) : videoTrack?.clips[0]);
 
-  const activeAsset = assets.find((a) => a.id === activeClip?.asset_id) || assets[0];
+  const activeAsset = activeClip ? assets.find((a) => a.id === activeClip.asset_id) : null;
 
   // Selected clip for inspector
   const selectedClip = timeline?.tracks
@@ -778,16 +781,30 @@ export default function VideoEditorPage() {
                           </div>
                         </div>
 
-                        <button
-                          onClick={() => {
-                            addClipToTrack(asset, "video");
-                            setActiveTool("trim");
-                          }}
-                          className="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white text-[10px] font-bold border border-indigo-500/30 transition-all"
-                          title="Add to timeline"
-                        >
-                          + Timeline
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {selectedClip && (
+                            <button
+                              onClick={() => {
+                                assignAssetToClip(selectedClip.id, asset);
+                                setToastMessage(`Assigned ${asset.file_name} to selected clip!`);
+                              }}
+                              className="px-2 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white text-[10px] font-bold border border-emerald-500/30 transition-all"
+                              title="Assign this media asset to replace selected clip/slot"
+                            >
+                              Assign
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              addClipToTrack(asset, "video");
+                              setActiveTool("trim");
+                            }}
+                            className="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white text-[10px] font-bold border border-indigo-500/30 transition-all"
+                            title="Add to timeline"
+                          >
+                            + Timeline
+                          </button>
+                        </div>
                       </div>
 
                       {/* Waveform Micro-Preview */}
@@ -839,6 +856,36 @@ export default function VideoEditorPage() {
                         {selectedClipAsset?.duration_seconds && ` / Source: ${selectedClipAsset.duration_seconds.toFixed(1)}s`}
                       </p>
                     </div>
+                  </div>
+
+                  {/* Media Assignment / Swap for Selected Clip */}
+                  <div className="p-3 bg-[#121522] border border-[#202538] rounded-xl space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-200">Assigned Asset</span>
+                      {selectedClipAsset ? (
+                        <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20 font-medium">Ready</span>
+                      ) : (
+                        <span className="text-[10px] text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20 font-medium">Template Slot</span>
+                      )}
+                    </div>
+                    <select
+                      value={selectedClip.asset_id || ""}
+                      onChange={(e) => {
+                        const sel = assets.find((a) => a.id === e.target.value);
+                        if (sel) {
+                          assignAssetToClip(selectedClip.id, sel);
+                          setToastMessage(`Assigned ${sel.file_name} to selected clip!`);
+                        }
+                      }}
+                      className="w-full bg-[#181c2e] border border-slate-700 hover:border-slate-600 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="" disabled>Choose media to link to this clip...</option>
+                      {assets.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.file_name} {a.duration_seconds ? `(${Math.round(a.duration_seconds)}s)` : "(Image)"}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   {/* Trim In (Start Cut) */}
@@ -1237,30 +1284,78 @@ export default function VideoEditorPage() {
               </div>
             ) : null}
 
-            {/* Video Player */}
+            {/* Video / Media Player */}
             {activeAsset?.id ? (
-              <video
-                ref={videoRef}
-                src={
-                  activeAsset.proxy_url
-                    ? (activeAsset.proxy_url.startsWith("http") ? activeAsset.proxy_url : `http://localhost:8000${activeAsset.proxy_url}`)
-                    : `http://localhost:8000/api/v1/assets/${activeAsset.id}/preview`
-                }
-                className="w-full h-full object-contain"
-                playsInline
-                onError={() => {
-                  setMediaError(`Failed to decode media asset "${activeAsset.file_name}". Ensure proxy exists.`);
-                }}
-                onTimeUpdate={(e) => {
-                  if (activeClip) {
-                    const videoCurrent = e.currentTarget.currentTime;
-                    const calculatedTl = activeClip.timeline_in + (videoCurrent - activeClip.source_in) / (activeClip.speed || 1.0);
-                    if (!isPlaying) {
-                      setCurrentTime(Math.max(0, calculatedTl));
+              isImageAsset(activeAsset) ? (
+                <img
+                  src={getAssetMediaUrl(activeAsset)}
+                  alt={activeAsset.file_name}
+                  className="w-full h-full object-contain select-none"
+                />
+              ) : (
+                <video
+                  ref={videoRef}
+                  src={getAssetMediaUrl(activeAsset)}
+                  className="w-full h-full object-contain"
+                  playsInline
+                  onError={() => {
+                    setMediaError(`Failed to decode media asset "${activeAsset.file_name}". Ensure proxy exists.`);
+                  }}
+                  onTimeUpdate={(e) => {
+                    if (activeClip) {
+                      const videoCurrent = e.currentTarget.currentTime;
+                      const calculatedTl = activeClip.timeline_in + (videoCurrent - activeClip.source_in) / (activeClip.speed || 1.0);
+                      if (!isPlaying) {
+                        setCurrentTime(Math.max(0, calculatedTl));
+                      }
                     }
-                  }
-                }}
-              />
+                  }}
+                />
+              )
+            ) : activeClip ? (
+              /* Template Slot Placeholder */
+              <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-indigo-950/40 to-slate-950 flex flex-col items-center justify-center p-6 text-center z-10">
+                <div className="h-12 w-12 rounded-2xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 mb-3 shadow-lg shadow-indigo-500/10">
+                  <Film className="h-6 w-6" />
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 mb-2">
+                  Template Media Slot
+                </span>
+                <p className="text-sm font-bold text-white mb-1">
+                  {activeClip.name || activeClip.id}
+                </p>
+                <p className="text-xs text-slate-400 max-w-xs mb-4">
+                  This template slot is waiting for media. Assign an uploaded video or image to preview it.
+                </p>
+                {assets.length > 0 ? (
+                  <select
+                    onChange={(e) => {
+                      const sel = assets.find((a) => a.id === e.target.value);
+                      if (sel) {
+                        assignAssetToClip(activeClip.id, sel);
+                        setToastMessage(`Assigned ${sel.file_name} to slot!`);
+                      }
+                    }}
+                    defaultValue=""
+                    className="px-3 py-1.5 bg-[#141724] border border-indigo-500/40 hover:border-indigo-400 rounded-xl text-xs text-white focus:outline-none"
+                  >
+                    <option value="" disabled>Choose Project Asset...</option>
+                    {assets.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.file_name} {a.duration_seconds ? `(${Math.round(a.duration_seconds)}s)` : "(Image)"}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <button
+                    onClick={() => setShowUploadModal(true)}
+                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shadow-md shadow-indigo-600/20"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Upload Media to Project</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-indigo-950/20 to-black flex items-center justify-center">
                 <Film className="h-16 w-16 text-indigo-500/20 animate-pulse" />

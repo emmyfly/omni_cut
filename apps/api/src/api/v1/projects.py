@@ -10,6 +10,7 @@ from apps.api.src.db.models.project import Project
 from apps.api.src.db.models.timeline import Timeline
 from apps.api.src.schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse
 from apps.api.src.core.security import get_current_user, get_optional_user
+from apps.api.src.core.config import settings
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
 
@@ -20,6 +21,8 @@ async def list_projects(
     current_user: Optional[User] = Depends(get_optional_user)
 ):
     if not current_user:
+        if settings.REQUIRE_AUTH:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
         return []
     try:
         stmt = (

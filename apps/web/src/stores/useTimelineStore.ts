@@ -29,6 +29,7 @@ interface TimelineStore {
 
   // Editing Actions
   addClipToTrack: (asset: Asset, trackType?: 'video' | 'audio') => void;
+  assignAssetToClip: (clipId: string, asset: Asset) => void;
   splitClipAtPlayhead: () => void;
   deleteSelectedClip: () => void;
   trimClip: (
@@ -183,6 +184,39 @@ export const useTimelineStore = create<TimelineStore>((set, get) => ({
         tracks,
       },
       selectedClipId: newClip.id,
+      undoStack: newUndoStack,
+      redoStack: [],
+      canUndo: true,
+      canRedo: false,
+      isDirty: true,
+    });
+  },
+
+  assignAssetToClip: (clipId: string, asset: Asset) => {
+    const { timeline, undoStack } = get();
+    if (!timeline) return;
+
+    const newUndoStack = [...undoStack.slice(-49), JSON.parse(JSON.stringify(timeline))];
+    const tracks = timeline.tracks.map((track) => {
+      const clips = track.clips.map((clip) => {
+        if (clip.id === clipId) {
+          const clipLength = clip.timeline_out - clip.timeline_in;
+          const maxSource = asset.duration_seconds || clipLength || 5.0;
+          return {
+            ...clip,
+            asset_id: asset.id,
+            name: asset.file_name,
+            source_in: 0,
+            source_out: Math.min(clipLength, maxSource),
+          };
+        }
+        return clip;
+      });
+      return { ...track, clips };
+    });
+
+    set({
+      timeline: { ...timeline, tracks },
       undoStack: newUndoStack,
       redoStack: [],
       canUndo: true,

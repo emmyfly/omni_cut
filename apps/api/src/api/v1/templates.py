@@ -258,10 +258,14 @@ async def instantiate_template(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
 
     # 2. Validate all replacement assets belong to user
+    payload.media_replacements = {k: v for k, v in payload.media_replacements.items() if v and str(v).strip()}
     asset_ids = list(payload.media_replacements.values())
     asset_durations = {}
     if asset_ids:
-        a_stmt = select(Asset).where(Asset.id.in_(asset_ids), Asset.user_id == current_user.id)
+        a_stmt = select(Asset).where(
+            Asset.id.in_(asset_ids),
+            (Asset.user_id == current_user.id) | (Asset.user_id.is_(None))
+        )
         user_assets = (await db.execute(a_stmt)).scalars().all()
         found_ids = {a.id for a in user_assets}
         for aid in asset_ids:
@@ -343,7 +347,10 @@ async def instantiate_template(
 
     # Attach replacement assets to project
     for aid in asset_ids:
-        a_stmt = select(Asset).where(Asset.id == aid, Asset.user_id == current_user.id)
+        a_stmt = select(Asset).where(
+            Asset.id == aid,
+            (Asset.user_id == current_user.id) | (Asset.user_id.is_(None))
+        )
         a_obj = (await db.execute(a_stmt)).scalar_one_or_none()
         if a_obj:
             a_obj.project_id = new_proj_id

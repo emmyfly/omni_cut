@@ -140,12 +140,13 @@ export default function Dashboard() {
   const handleOpenTemplateModal = (tmpl: any) => {
     setActiveTemplate(tmpl);
     setTemplateProjectTitle(`${tmpl.title} Project`);
-    // Pre-populate slot map with first available asset if exists
+    // Pre-populate slot map with ready assets if available
     const initialMap: Record<string, string> = {};
-    if (tmpl.placeholders) {
+    const readyAssets = libraryAssets.filter((a) => a.status === "ready");
+    if (tmpl.placeholders && readyAssets.length > 0) {
       tmpl.placeholders.forEach((p: any, idx: number) => {
         if (p.type === "video" || p.type === "image") {
-          const matchedAsset = libraryAssets[idx % (libraryAssets.length || 1)];
+          const matchedAsset = readyAssets[idx % readyAssets.length];
           if (matchedAsset) initialMap[p.id] = matchedAsset.id;
         }
       });
@@ -697,10 +698,10 @@ export default function Dashboard() {
                         onChange={(e) => setTemplateMediaMap({ ...templateMediaMap, [p.id]: e.target.value })}
                         className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-xs text-slate-200"
                       >
-                        <option value="">Select Asset...</option>
-                        {libraryAssets.map((a) => (
+                        <option value="">Keep as template placeholder (assign later in editor)</option>
+                        {libraryAssets.filter((a) => a.status === "ready").map((a) => (
                           <option key={a.id} value={a.id}>
-                            {a.file_name} ({Math.round(a.duration_seconds)}s)
+                            {a.file_name} {a.duration_seconds ? `(${Math.round(a.duration_seconds)}s)` : "(Image)"}
                           </option>
                         ))}
                       </select>
