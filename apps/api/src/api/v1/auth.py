@@ -5,7 +5,7 @@ from sqlalchemy import select
 from apps.api.src.db.session import get_db
 from apps.api.src.db.models.user import User
 from apps.api.src.schemas.auth import UserCreate, UserLogin, UserResponse, Token
-from apps.api.src.core.security import verify_password, get_password_hash, create_access_token, get_current_user, is_guest, GUEST_EMAIL
+from apps.api.src.core.security import verify_password, get_password_hash, create_access_token, get_current_user, is_guest, GUEST_EMAIL, create_media_token, MEDIA_TOKEN_TTL
 from apps.api.src.core.rate_limit import rate_limit_auth
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -58,3 +58,15 @@ async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
 async def get_me(current_user: User = Depends(get_current_user)):
     return current_user
 
+
+
+@router.post("/media-token")
+async def issue_media_token(current_user: User = Depends(get_current_user)):
+    """
+    Short-lived token to append as ?access_token= on media URLs (video/image tags cannot send
+    an Authorization header). Not accepted anywhere else.
+    """
+    return {
+        "access_token": create_media_token(current_user.id),
+        "expires_in": int(MEDIA_TOKEN_TTL.total_seconds()),
+    }

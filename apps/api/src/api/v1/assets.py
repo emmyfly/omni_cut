@@ -25,7 +25,7 @@ from apps.api.src.schemas.asset import (
 )
 from apps.api.src.core.config import settings
 from apps.api.src.services.storage_service import get_storage_service, LocalStorageService
-from apps.api.src.core.security import get_current_user, get_optional_user, guest_mode_allowed, get_or_create_guest_user
+from apps.api.src.core.security import get_current_user, get_optional_user, get_current_user_media, get_optional_user_media, guest_mode_allowed, get_or_create_guest_user
 
 logger = logging.getLogger(__name__)
 
@@ -623,7 +623,7 @@ async def preview_media_asset(
     asset_id: str,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user)
+    current_user: Optional[User] = Depends(get_optional_user_media)
 ):
     """
     Secure video preview endpoint with HTTP 206 partial content range streaming.
@@ -739,7 +739,7 @@ async def stream_media(
     key: str = Query(...), 
     request: Request = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_media)
 ):
     storage = get_storage_service()
 
