@@ -25,7 +25,7 @@ from apps.api.src.schemas.asset import (
 )
 from apps.api.src.core.config import settings
 from apps.api.src.services.storage_service import get_storage_service, LocalStorageService
-from apps.api.src.core.security import get_current_user, get_optional_user
+from apps.api.src.core.security import get_current_user, get_optional_user, guest_mode_allowed, get_or_create_guest_user
 
 logger = logging.getLogger(__name__)
 
@@ -36,27 +36,17 @@ async def resolve_effective_user(
     current_user: Optional[User],
     db: AsyncSession
 ) -> User:
+    """Authenticated user, or the shared guest only where guest mode is permitted."""
     if current_user:
         return current_user
-    stmt = select(User).where(User.email == "dev@omnicut.africa")
-    user = (await db.execute(stmt)).scalar_one_or_none()
-    if not user:
-        user = User(
-            id="9f8ee26f-f179-4e12-a588-428a612bc282",
-            email="dev@omnicut.africa",
-            hashed_password="mock",
-            full_name="OmniCut Creator",
-            tier="pro",
-            is_superuser=True
+    if not guest_mode_allowed():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-        db.add(user)
-        try:
-            await db.commit()
-            await db.refresh(user)
-        except Exception:
-            await db.rollback()
-            user = (await db.execute(stmt)).scalar_one_or_none()
-    return user
+    return await get_or_create_guest_user(db)
+
 
 # Temporary chunk directory for resumable uploads
 CHUNK_TEMP_DIR = os.path.join(tempfile.gettempdir(), "omnicut_chunk_uploads")
@@ -195,7 +185,7 @@ async def init_upload(
         else:
             stmt = select(Project).where(
                 Project.id == payload.project_id.strip(),
-                (Project.user_id == effective_user.id) | (Project.user_id.is_(None))
+                Project.user_id == effective_user.id
             )
             result = await db.execute(stmt)
             project = result.scalar_one_or_none()
@@ -303,7 +293,7 @@ async def upload_direct_stream(
     Direct streaming upload for single-file ingestion without buffering entire file in memory.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    stmt = select(Asset).where(Asset.id == asset_id, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    stmt = select(Asset).where(Asset.id == asset_id, Asset.user_id == effective_user.id)
     res = await db.execute(stmt)
     asset = res.scalar_one_or_none()
     if not asset:
@@ -323,7 +313,7 @@ async def upload_direct_by_key(
     Direct streaming upload by storage key for backward compatibility.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    stmt = select(Asset).where(Asset.storage_key == key, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    stmt = select(Asset).where(Asset.storage_key == key, Asset.user_id == effective_user.id)
     res = await db.execute(stmt)
     asset = res.scalar_one_or_none()
     if not asset:
@@ -345,7 +335,7 @@ async def upload_chunk(
     Resumable chunked upload endpoint. Stitches chunks on disk without overloading application memory.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    stmt = select(Asset).where(Asset.id == asset_id, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    stmt = select(Asset).where(Asset.id == asset_id, Asset.user_id == effective_user.id)
     res = await db.execute(stmt)
     asset = res.scalar_one_or_none()
     if not asset:
@@ -417,7 +407,7 @@ async def complete_upload(
     Validates completed upload in storage and triggers background media ingestion.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    stmt = select(Asset).where(Asset.id == asset_id, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    stmt = select(Asset).where(Asset.id == asset_id, Asset.user_id == effective_user.id)
     result = await db.execute(stmt)
     asset = result.scalar_one_or_none()
     if not asset:
@@ -462,7 +452,7 @@ async def list_user_media_library(
     Retrieves all uploaded media assets belonging to the authenticated user.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    query = select(Asset).where((Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    query = select(Asset).where(Asset.user_id == effective_user.id)
     if search:
         query = query.where(Asset.file_name.ilike(f"%{search}%"))
     query = query.order_by(desc(Asset.created_at))
@@ -485,7 +475,7 @@ async def list_project_assets(
     effective_user = await resolve_effective_user(current_user, db)
     stmt = (
         select(Asset)
-        .where(Asset.project_id == project_id, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+        .where(Asset.project_id == project_id, Asset.user_id == effective_user.id)
         .order_by(desc(Asset.created_at))
     )
     result = await db.execute(stmt)
@@ -504,7 +494,7 @@ async def get_asset(
     Retrieves detailed media metadata for an individual asset.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    stmt = select(Asset).where(Asset.id == asset_id, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    stmt = select(Asset).where(Asset.id == asset_id, Asset.user_id == effective_user.id)
     result = await db.execute(stmt)
     asset = result.scalar_one_or_none()
     if not asset:
@@ -525,7 +515,7 @@ async def get_upload_status(
     Assists client recovery after mobile data or Wi-Fi interruptions.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    stmt = select(Asset).where(Asset.id == asset_id, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    stmt = select(Asset).where(Asset.id == asset_id, Asset.user_id == effective_user.id)
     res = await db.execute(stmt)
     asset = res.scalar_one_or_none()
     if not asset:
@@ -566,7 +556,7 @@ async def preview_media_asset(
     Only accessible by the media owner.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    stmt = select(Asset).where(Asset.id == asset_id, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    stmt = select(Asset).where(Asset.id == asset_id, Asset.user_id == effective_user.id)
     result = await db.execute(stmt)
     asset = result.scalar_one_or_none()
     if not asset:
@@ -640,7 +630,7 @@ async def delete_asset(
     Enforces strict ownership authorization.
     """
     effective_user = await resolve_effective_user(current_user, db)
-    stmt = select(Asset).where(Asset.id == asset_id, (Asset.user_id == effective_user.id) | (Asset.user_id.is_(None)))
+    stmt = select(Asset).where(Asset.id == asset_id, Asset.user_id == effective_user.id)
     result = await db.execute(stmt)
     asset = result.scalar_one_or_none()
     if not asset:

@@ -130,7 +130,7 @@ async def remove_silence(
     current_user: User = Depends(get_current_user)
 ):
     # Verify project
-    stmt = select(Project).where(Project.id == payload.project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
     res = await db.execute(stmt)
     project = res.scalar_one_or_none()
     if not project:
@@ -202,7 +202,7 @@ async def generate_captions(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == payload.project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
     res = await db.execute(stmt)
     project = res.scalar_one_or_none()
     if not project:
@@ -267,7 +267,7 @@ async def render_export(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == payload.project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
     res = await db.execute(stmt)
     project = res.scalar_one_or_none()
     if not project:
@@ -349,7 +349,7 @@ async def submit_render_job(
     Returns immediately with a job ID for progress polling.
     """
     # 1. Verify project ownership
-    stmt = select(Project).where(Project.id == payload.project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
     project = (await db.execute(stmt)).scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -480,7 +480,7 @@ async def get_render_job(
     stmt = (
         select(Job)
         .join(Project, Job.project_id == Project.id)
-        .where(Job.id == job_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+        .where(Job.id == job_id, Project.user_id == current_user.id)
     )
     job = (await db.execute(stmt)).scalar_one_or_none()
     if not job:
@@ -500,7 +500,7 @@ async def cancel_render_job(
     stmt = (
         select(Job)
         .join(Project, Job.project_id == Project.id)
-        .where(Job.id == job_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+        .where(Job.id == job_id, Project.user_id == current_user.id)
     )
     job = (await db.execute(stmt)).scalar_one_or_none()
     if not job:
@@ -535,7 +535,7 @@ async def get_export(
     stmt = (
         select(Export)
         .join(Project, Export.project_id == Project.id)
-        .where(Export.id == export_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+        .where(Export.id == export_id, Project.user_id == current_user.id)
     )
     export = (await db.execute(stmt)).scalar_one_or_none()
     if not export:
@@ -564,7 +564,7 @@ async def generate_edit_plan(
     and project assets to compile a structured, non-destructive ProposedEditPlan.
     """
     # 1. Verify project ownership
-    stmt = select(Project).where(Project.id == payload.project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
     res = await db.execute(stmt)
     project = res.scalar_one_or_none()
     if not project:
@@ -786,7 +786,7 @@ async def reduce_noise(
     """
     Applies adaptive FFT background noise reduction to an asset's audio track.
     """
-    stmt = select(Project).where(Project.id == payload.project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
     res = await db.execute(stmt)
     project = res.scalar_one_or_none()
     if not project:
@@ -830,7 +830,7 @@ async def apply_format_preset(
     """
     Dynamically reframes project canvas for social media platforms (9:16 TikTok, 1:1 IG, 16:9 YT, 4:5 Portrait).
     """
-    stmt = select(Project).where(Project.id == payload.project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
     res = await db.execute(stmt)
     project = res.scalar_one_or_none()
     if not project:

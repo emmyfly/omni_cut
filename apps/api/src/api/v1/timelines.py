@@ -43,7 +43,7 @@ async def get_active_timeline(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
     result = await db.execute(stmt)
     project = result.scalar_one_or_none()
     if not project:
@@ -76,7 +76,7 @@ async def save_timeline_version(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
     result = await db.execute(stmt)
     project = result.scalar_one_or_none()
     if not project:
@@ -130,7 +130,7 @@ async def get_timeline_history(
     stmt = (
         select(Timeline)
         .join(Project, Timeline.project_id == Project.id)
-        .where(Timeline.project_id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+        .where(Timeline.project_id == project_id, Project.user_id == current_user.id)
         .order_by(desc(Timeline.version))
     )
     result = await db.execute(stmt)
@@ -144,7 +144,7 @@ async def trim_clip(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
     result = await db.execute(stmt)
     project = result.scalar_one_or_none()
     if not project:
@@ -224,7 +224,7 @@ async def toggle_mute(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
     result = await db.execute(stmt)
     project = result.scalar_one_or_none()
     if not project:
@@ -295,7 +295,7 @@ async def update_canvas(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    stmt = select(Project).where(Project.id == project_id, (Project.user_id == current_user.id) | (Project.user_id.is_(None)))
+    stmt = select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
     result = await db.execute(stmt)
     project = result.scalar_one_or_none()
     if not project:

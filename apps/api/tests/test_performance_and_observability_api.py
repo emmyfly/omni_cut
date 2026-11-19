@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import os
 import uuid
 import asyncio
@@ -131,13 +132,28 @@ async def test_observability_metrics_endpoint():
         assert "total_jobs" in metrics["queue_metrics"]
 
 
+@contextmanager
+def _acting_as(user):
+    from apps.api.src.core.security import get_current_user
+    app.dependency_overrides[get_current_user] = lambda: user
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def _admin():
+    from apps.api.src.db.models.user import User
+    return User(id="admin-1", email="ops@example.com", hashed_password="x", tier="free", is_superuser=True)
+
+
 @pytest.mark.asyncio
 async def test_stale_job_recovery_endpoint():
-    """Verifies detecting and failing stale hung jobs."""
+    """Verifies detecting and failing stale hung jobs (admin only)."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Call recover stale jobs
-        res = await client.post("/api/v1/observability/recover-stale-jobs?timeout_seconds=60")
+        with _acting_as(_admin()):
+            res = await client.post("/api/v1/observability/recover-stale-jobs?timeout_seconds=60")
         assert res.status_code == 200
         data = res.json()
         assert data["status"] == "success"
@@ -146,12 +162,24 @@ async def test_stale_job_recovery_endpoint():
 
 @pytest.mark.asyncio
 async def test_cleanup_temporary_files_endpoint():
-    """Verifies temporary files purge endpoint."""
+    """Verifies temporary files purge endpoint (admin only)."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        res = await client.post("/api/v1/observability/cleanup-temp?max_age_seconds=300")
+        with _acting_as(_admin()):
+            res = await client.post("/api/v1/observability/cleanup-temp?max_age_seconds=300")
         assert res.status_code == 200
         assert res.json()["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_maintenance_endpoints_reject_non_admins():
+    from apps.api.src.db.models.user import User
+    regular = User(id="u-1", email="user@example.com", hashed_password="x", tier="pro", is_superuser=False)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        with _acting_as(regular):
+            assert (await client.post("/api/v1/observability/recover-stale-jobs")).status_code == 403
+            assert (await client.post("/api/v1/observability/cleanup-temp")).status_code == 403
 
 
 @pytest.mark.asyncio

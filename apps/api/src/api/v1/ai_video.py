@@ -41,7 +41,7 @@ from apps.api.src.services.ai_video_service import (
     PilotBudgetExceededError,
     EmergencyShutdownActiveError,
 )
-from apps.api.src.core.security import get_current_user
+from apps.api.src.core.security import get_current_user, is_admin
 from apps.api.src.core.rate_limit import rate_limit_ai_video
 from apps.api.src.core.config import settings
 from apps.worker.src.tasks.video_gen import generate_ai_video_task
@@ -556,7 +556,7 @@ async def reconcile_unknown_submission_route(
     Manual operator reconciliation procedure for jobs trapped in UNKNOWN_SUBMISSION.
     Admin privilege required. Never automatically resubmits ambiguous jobs.
     """
-    if (current_user.tier or "").lower() != "admin" and not getattr(current_user, "is_superuser", False):
+    if not is_admin(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrative privileges required to reconcile ambiguous video submissions."

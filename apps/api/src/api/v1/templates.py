@@ -264,7 +264,7 @@ async def instantiate_template(
     if asset_ids:
         a_stmt = select(Asset).where(
             Asset.id.in_(asset_ids),
-            (Asset.user_id == current_user.id) | (Asset.user_id.is_(None))
+            Asset.user_id == current_user.id
         )
         user_assets = (await db.execute(a_stmt)).scalars().all()
         found_ids = {a.id for a in user_assets}
@@ -349,7 +349,7 @@ async def instantiate_template(
     for aid in asset_ids:
         a_stmt = select(Asset).where(
             Asset.id == aid,
-            (Asset.user_id == current_user.id) | (Asset.user_id.is_(None))
+            Asset.user_id == current_user.id
         )
         a_obj = (await db.execute(a_stmt)).scalar_one_or_none()
         if a_obj:

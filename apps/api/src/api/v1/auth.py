@@ -5,7 +5,7 @@ from sqlalchemy import select
 from apps.api.src.db.session import get_db
 from apps.api.src.db.models.user import User
 from apps.api.src.schemas.auth import UserCreate, UserLogin, UserResponse, Token
-from apps.api.src.core.security import verify_password, get_password_hash, create_access_token, get_current_user
+from apps.api.src.core.security import verify_password, get_password_hash, create_access_token, get_current_user, is_guest, GUEST_EMAIL
 from apps.api.src.core.rate_limit import rate_limit_auth
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -21,7 +21,7 @@ async def register(user_in: UserCreate, db: AsyncSession = Depends(get_db)):
 
     stmt = select(User).where(User.email == user_in.email)
     result = await db.execute(stmt)
-    if result.scalar_one_or_none():
+    if result.scalar_one_or_none() or (user_in.email or "").lower() == GUEST_EMAIL:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A user with this email already exists."
@@ -43,7 +43,8 @@ async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
     stmt = select(User).where(User.email == credentials.email)
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
-    if not user or not verify_password(credentials.password, user.hashed_password):
+    # The shared guest identity is never a loginable account.
+    if not user or is_guest(user) or not verify_password(credentials.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",

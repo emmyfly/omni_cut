@@ -7,7 +7,7 @@ class JobResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    project_id: str
+    project_id: Optional[str] = None
     task_type: str
     status: str
     progress_percentage: int

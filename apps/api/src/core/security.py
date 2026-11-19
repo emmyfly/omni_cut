@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 import bcrypt
@@ -12,6 +13,49 @@ from apps.api.src.db.session import get_db
 from apps.api.src.db.models.user import User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login", auto_error=False)
+
+# Shared identity used for anonymous sessions in development/staging. It is a data owner only:
+# it has no usable password, cannot log in and never carries admin privileges.
+GUEST_EMAIL = "dev@omnicut.africa"
+
+
+def guest_mode_allowed() -> bool:
+    """Anonymous (guest) access exists only when authentication is not required."""
+    return not settings.REQUIRE_AUTH and settings.ENVIRONMENT != "production"
+
+
+def is_guest(user: Optional[User]) -> bool:
+    return user is not None and (user.email or "").lower() == GUEST_EMAIL
+
+
+def is_admin(user: Optional[User]) -> bool:
+    """Admin privilege check; the shared guest account is never an admin, whatever its DB flags say."""
+    if user is None or is_guest(user):
+        return False
+    return bool(getattr(user, "is_superuser", False)) or (getattr(user, "tier", None) or "").lower() == "admin"
+
+
+async def get_or_create_guest_user(db: AsyncSession) -> User:
+    stmt = select(User).where(User.email == GUEST_EMAIL)
+    user = (await db.execute(stmt)).scalar_one_or_none()
+    if user:
+        return user
+    user = User(
+        email=GUEST_EMAIL,
+        # Random, never disclosed: bcrypt-hashed so the row looks normal, but nobody can know it.
+        hashed_password=get_password_hash(secrets.token_urlsafe(32)),
+        full_name="OmniCut Creator",
+        tier="pro",
+        is_superuser=False,
+    )
+    db.add(user)
+    try:
+        await db.commit()
+        await db.refresh(user)
+    except Exception:
+        await db.rollback()
+        user = (await db.execute(stmt)).scalar_one_or_none()
+    return user
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -50,32 +94,10 @@ async def get_current_user(
     )
     
     if not token:
-        # Strict mode: Reject missing token in production or when REQUIRE_AUTH is set
-        if settings.REQUIRE_AUTH or settings.ENVIRONMENT == "production":
+        # Strict mode: reject missing token in production or when REQUIRE_AUTH is set
+        if not guest_mode_allowed():
             raise credentials_exception
-
-        # Development / Guest mode: Auto-provision or return default dev user
-        stmt = select(User).where(User.email == "dev@omnicut.africa")
-        result = await db.execute(stmt)
-        dev_user = result.scalar_one_or_none()
-        if not dev_user:
-            dev_user = User(
-                email="dev@omnicut.africa",
-                hashed_password=get_password_hash("omnicut123"),
-                full_name="OmniCut Creator",
-                tier="pro",
-                is_superuser=True
-            )
-            db.add(dev_user)
-            try:
-                await db.commit()
-                await db.refresh(dev_user)
-            except Exception:
-                await db.rollback()
-                stmt = select(User).where(User.email == "dev@omnicut.africa")
-                result = await db.execute(stmt)
-                dev_user = result.scalar_one_or_none()
-        return dev_user
+        return await get_or_create_guest_user(db)
 
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
@@ -99,10 +121,8 @@ async def get_optional_user(
 ) -> Optional[User]:
     """Returns authenticated user if valid token provided; returns dev_user in non-production; None in production for guest access."""
     if not token:
-        if not settings.REQUIRE_AUTH and settings.ENVIRONMENT != "production":
-            stmt = select(User).where(User.email == "dev@omnicut.africa")
-            result = await db.execute(stmt)
-            return result.scalar_one_or_none()
+        if guest_mode_allowed():
+            return await get_or_create_guest_user(db)
         return None
 
     try:
@@ -122,7 +142,7 @@ async def require_admin(
     current_user: User = Depends(get_current_user)
 ) -> User:
     """Enforces admin privilege for maintenance or system observability actions."""
-    if not getattr(current_user, "is_superuser", False) and getattr(current_user, "tier", None) != "admin":
+    if not is_admin(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrative privileges required"
