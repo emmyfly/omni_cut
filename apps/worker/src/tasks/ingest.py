@@ -5,6 +5,7 @@ import logging
 from sqlalchemy import select
 from apps.worker.src.celery_app import celery_app
 from apps.worker.src.media.ffmpeg_builder import FFmpegEngine, FFmpegError
+from apps.worker.src.media.offload import run_blocking
 from apps.api.src.db.session import AsyncSessionLocal
 from apps.api.src.db.models.asset import Asset
 from apps.api.src.db.models.job import Job
@@ -50,7 +51,7 @@ async def run_ingestion_logic(asset_id: str, job_id: str, session=None):
 
             # Step 1: Probe metadata
             logger.info(f"Running ffprobe inspection on asset {asset_id} (is_image={is_image})")
-            probe_info = FFmpegEngine.inspect(raw_input_path)
+            probe_info = await run_blocking(FFmpegEngine.inspect, raw_input_path)
             if not is_image and not probe_info.get("video_codec") and not probe_info.get("audio_codec"):
                 raise FFmpegError("The file does not contain valid video or audio streams.")
 
@@ -64,7 +65,7 @@ async def run_ingestion_logic(asset_id: str, job_id: str, session=None):
             thumb_storage_key = None
             try:
                 logger.info(f"Generating thumbnail for asset {asset_id}")
-                FFmpegEngine.generate_thumbnail(raw_input_path, local_thumb_path)
+                await run_blocking(FFmpegEngine.generate_thumbnail, raw_input_path, local_thumb_path)
                 thumb_storage_key = f"projects/{asset.project_id or 'library'}/thumbs/{thumb_filename}"
                 await storage.save_local_file(thumb_storage_key, local_thumb_path, content_type="image/jpeg")
             except Exception as thumb_err:
@@ -80,7 +81,7 @@ async def run_ingestion_logic(asset_id: str, job_id: str, session=None):
                 local_proxy_path = os.path.join(temp_dir, proxy_filename)
                 try:
                     logger.info(f"Generating 720p proxy for asset {asset_id}")
-                    FFmpegEngine.generate_proxy(raw_input_path, local_proxy_path, target_height=720)
+                    await run_blocking(FFmpegEngine.generate_proxy, raw_input_path, local_proxy_path, target_height=720)
                     proxy_storage_key = f"projects/{asset.project_id or 'library'}/proxies/{proxy_filename}"
                     await storage.save_local_file(proxy_storage_key, local_proxy_path, content_type="video/mp4")
                 except Exception as proxy_err:
@@ -96,7 +97,7 @@ async def run_ingestion_logic(asset_id: str, job_id: str, session=None):
                     local_waveform_path = os.path.join(temp_dir, waveform_filename)
                     try:
                         logger.info(f"Extracting waveform peaks for asset {asset_id}")
-                        waveform_data = FFmpegEngine.extract_waveform_peaks(raw_input_path, local_waveform_path)
+                        waveform_data = await run_blocking(FFmpegEngine.extract_waveform_peaks, raw_input_path, local_waveform_path)
                         waveform_storage_key = f"projects/{asset.project_id or 'library'}/waveforms/{waveform_filename}"
                         await storage.save_local_file(waveform_storage_key, local_waveform_path, content_type="application/json")
                     except Exception as wave_err:

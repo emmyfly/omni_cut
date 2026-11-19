@@ -46,6 +46,7 @@ from apps.api.src.ai.compiler import EditPlanCompiler
 
 from packages.timeline_spec.src.timeline_schema import TimelineData, CaptionCue, CaptionStyle, TrackType, Track
 from apps.worker.src.media.silence_detector import SilenceDetector
+from apps.worker.src.media.offload import run_blocking
 from apps.worker.src.media.timeline_ops import TimelineOperations
 from apps.worker.src.media.caption_generator import CaptionGenerator
 from apps.worker.src.media.caption_exporter import CaptionExporter
@@ -157,7 +158,8 @@ async def remove_silence(
         local_media = os.path.join(temp_dir, f"asset_{asset.id}.mp4")
         await storage.download_to_file(asset.storage_key, local_media)
 
-        silences = SilenceDetector.detect_silence(
+        silences = await run_blocking(
+            SilenceDetector.detect_silence,
             local_media,
             noise_threshold_db=payload.noise_threshold_db,
             min_silence_duration=payload.min_silence_duration
@@ -296,7 +298,8 @@ async def render_export(
         rendered_output_path = os.path.join(temp_dir, f"export_{export_id}.mp4")
 
         parsed_tl = TimelineData(**current_timeline.tracks_data)
-        out_info = FFmpegRenderEngine.render_timeline(
+        out_info = await run_blocking(
+            FFmpegRenderEngine.render_timeline,
             timeline=parsed_tl,
             asset_file_map=asset_file_map,
             output_file_path=rendered_output_path,
@@ -804,7 +807,8 @@ async def reduce_noise(
         output_file = os.path.join(temp_dir, f"denoised_{asset.id}_{asset.file_name}")
 
         await storage.download_to_file(asset.storage_key, input_file)
-        NoiseReducer.reduce_noise(
+        await run_blocking(
+            NoiseReducer.reduce_noise,
             input_file_path=input_file,
             output_file_path=output_file,
             noise_reduction_db=payload.noise_reduction_db,

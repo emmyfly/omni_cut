@@ -13,6 +13,7 @@ from apps.api.src.db.models.job import Job
 from apps.api.src.services.storage_service import get_storage_service
 from apps.worker.src.media.scene_detector import SceneDetector
 from apps.worker.src.media.silence_detector import SilenceDetector
+from apps.worker.src.media.offload import run_blocking
 from apps.worker.src.media.transcription_service import TranscriptionService
 from apps.worker.src.media.smart_recommender import SmartRecommender
 
@@ -100,10 +101,10 @@ async def run_analysis_logic(
                 job.result_data = {"stage": "Detecting scene cuts and keyframe moments"}
                 await session.commit()
 
-            scenes = SceneDetector.detect_scenes(local_media_path, threshold=0.3)
+            scenes = await run_blocking(SceneDetector.detect_scenes, local_media_path, threshold=0.3)
             keyframe_dir = os.path.join(temp_dir, "keyframes")
-            SceneDetector.extract_keyframes(local_media_path, scenes, keyframe_dir)
-            SceneDetector.generate_visual_descriptions(scenes)
+            await run_blocking(SceneDetector.extract_keyframes, local_media_path, scenes, keyframe_dir)
+            await run_blocking(SceneDetector.generate_visual_descriptions, scenes)
 
             # Upload keyframes to storage
             uploaded_scenes = []
@@ -126,7 +127,9 @@ async def run_analysis_logic(
                 await session.commit()
 
             try:
-                silences = SilenceDetector.detect_silence(local_media_path, noise_threshold_db=-32.0, min_silence_duration=0.6)
+                silences = await run_blocking(
+                    SilenceDetector.detect_silence, local_media_path, noise_threshold_db=-32.0, min_silence_duration=0.6
+                )
             except Exception as e:
                 logger.warning(f"Silence detection skipped: {e}")
                 silences = []

@@ -1,4 +1,5 @@
 import os
+import time
 import tempfile
 import asyncio
 import logging
@@ -8,6 +9,7 @@ from sqlalchemy import select
 from apps.worker.src.celery_app import celery_app
 from apps.worker.src.media.ffmpeg_render_engine import FFmpegRenderEngine, RenderingCancelledException
 from apps.worker.src.media.worker_manager import WorkerConcurrencyManager
+from apps.worker.src.media.offload import run_blocking
 from apps.api.src.db.session import AsyncSessionLocal, get_db
 from apps.api.src.db.models.project import Project
 from apps.api.src.db.models.timeline import Timeline
@@ -112,40 +114,54 @@ async def run_render_logic(
 
             rendered_output_path = os.path.join(temp_dir, f"output_{export_id}.mp4")
 
-            # Progress callback and cancellation checker
-            last_persisted = [0.0]
+            # Progress reporting. The render runs on a worker thread and calls on_progress from there; the
+            # database session belongs to the event loop, so each update is handed to the loop and written
+            # one at a time (an AsyncSession cannot run two commits at once).
+            loop = asyncio.get_running_loop()
+            progress_lock = asyncio.Lock()
+            pending_updates: list = []
+            last_persisted = [time.time()]
+            last_pct = [15]
 
-            def on_progress(pct: int, stage_desc: str):
-                nonlocal last_persisted
-                now = time.time()
-                if job and (pct - job.progress_percentage >= 5 or now - last_persisted[0] > 1.5):
-                    last_persisted[0] = now
+            async def persist_progress(pct: int, stage_desc: str):
+                if not job:
+                    return
+                async with progress_lock:
                     job.progress_percentage = pct
                     job.result_data = {"stage": stage_desc}
-                    # Synchronously commit in current event loop if possible
                     try:
-                        asyncio.create_task(session.commit())
-                    except Exception:
-                        pass
+                        await session.commit()
+                    except Exception as ex:
+                        logger.warning(f"Could not persist render progress: {ex}")
 
-            import time
-            last_persisted[0] = time.time()
+            def on_progress(pct: int, stage_desc: str):  # runs on the render thread
+                now = time.time()
+                if job and (pct - last_pct[0] >= 5 or now - last_persisted[0] > 1.5):
+                    last_persisted[0] = now
+                    last_pct[0] = pct
+                    pending_updates.append(asyncio.run_coroutine_threadsafe(persist_progress(pct, stage_desc), loop))
 
-            # Execute rendering
-            out_info = FFmpegRenderEngine.render_timeline(
-                timeline=timeline_data,
-                asset_file_map=asset_file_map,
-                output_file_path=rendered_output_path,
-                target_preset=export_settings.get("preset", "fast"),
-                target_crf=int(export_settings.get("crf", 22)),
-                target_audio_bitrate=str(export_settings.get("audio_bitrate", "192k")),
-                target_fps=float(export_settings["fps"]) if export_settings.get("fps") else None,
-                target_width=int(export_settings["width"]) if export_settings.get("width") else None,
-                target_height=int(export_settings["height"]) if export_settings.get("height") else None,
-                enable_denoise=bool(export_settings.get("enable_denoise", False)),
-                selected_caption_track_id=export_settings.get("selected_caption_track_id"),
-                progress_callback=on_progress
-            )
+            # Execute rendering off the event loop
+            try:
+                out_info = await run_blocking(
+                    FFmpegRenderEngine.render_timeline,
+                    timeline=timeline_data,
+                    asset_file_map=asset_file_map,
+                    output_file_path=rendered_output_path,
+                    target_preset=export_settings.get("preset", "fast"),
+                    target_crf=int(export_settings.get("crf", 22)),
+                    target_audio_bitrate=str(export_settings.get("audio_bitrate", "192k")),
+                    target_fps=float(export_settings["fps"]) if export_settings.get("fps") else None,
+                    target_width=int(export_settings["width"]) if export_settings.get("width") else None,
+                    target_height=int(export_settings["height"]) if export_settings.get("height") else None,
+                    enable_denoise=bool(export_settings.get("enable_denoise", False)),
+                    selected_caption_track_id=export_settings.get("selected_caption_track_id"),
+                    progress_callback=on_progress,
+                )
+            finally:
+                # Let in-flight progress writes finish before this task touches the session again.
+                if pending_updates:
+                    await asyncio.gather(*(asyncio.wrap_future(f) for f in pending_updates), return_exceptions=True)
 
             # Upload rendered file to persistent storage
             export_storage_key = export.storage_key or f"projects/{project_id}/exports/export_{export_id}.mp4"
