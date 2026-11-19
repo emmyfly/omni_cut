@@ -119,6 +119,20 @@ class Settings(BaseSettings):
     # "*.vercel.app" pattern lets anyone host a page that calls this API.
     CORS_ORIGIN_REGEX: Optional[str] = os.getenv("CORS_ORIGIN_REGEX") or None
     CORS_ALLOW_CREDENTIALS: bool = True
+    # The project's own frontends are always allowed. A CORS_ORIGINS environment variable
+    # replaces the default list above, so without this a host-side typo or omission locks the
+    # production site out of its own API.
+    TRUSTED_FRONTEND_ORIGINS: List[str] = [
+        "https://omni-cut.vercel.app",
+        "https://omnicut.vercel.app",
+    ]
+
+    @property
+    def effective_cors_origins(self) -> List[str]:
+        """CORS_ORIGINS plus the trusted frontends and FRONTEND_URL, de-duplicated, order kept."""
+        extra = [self.FRONTEND_URL.rstrip("/")] if self.FRONTEND_URL else []
+        merged = list(self.CORS_ORIGINS) + list(self.TRUSTED_FRONTEND_ORIGINS) + extra
+        return list(dict.fromkeys(o for o in merged if o))
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

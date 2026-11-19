@@ -58,3 +58,24 @@ def test_production_rejects_broad_vercel_regex():
 def test_production_accepts_scoped_regex():
     s = _prod(CORS_ORIGIN_REGEX=r"^https://omnicut-[a-z0-9-]+-myteam\.vercel\.app$")
     s.validate_production_config(strict_checks=True)
+
+
+def test_trusted_frontends_are_allowed_even_when_cors_origins_is_overridden():
+    """A host-side CORS_ORIGINS value replaces the defaults; the project's own sites must survive it."""
+    s = Settings(CORS_ORIGINS="https://somewhere-else.example")
+    assert "https://omni-cut.vercel.app" in s.effective_cors_origins
+    assert "https://omnicut.vercel.app" in s.effective_cors_origins
+    assert "https://somewhere-else.example" in s.effective_cors_origins
+
+
+def test_effective_origins_are_deduplicated_and_never_contain_a_wildcard_by_default():
+    s = Settings(CORS_ORIGINS="https://omni-cut.vercel.app,https://omni-cut.vercel.app")
+    assert s.effective_cors_origins.count("https://omni-cut.vercel.app") == 1
+    assert "*" not in s.effective_cors_origins
+
+
+@pytest.mark.asyncio
+async def test_live_frontend_origin_gets_the_allow_origin_header():
+    res = await _preflight("https://omni-cut.vercel.app")
+    assert res.status_code == 200
+    assert res.headers.get("access-control-allow-origin") == "https://omni-cut.vercel.app"
