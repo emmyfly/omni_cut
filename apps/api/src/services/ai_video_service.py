@@ -83,6 +83,20 @@ class _BudgetMutexProxy:
 _PILOT_BUDGET_MUTEX = _BudgetMutexProxy()
 
 
+async def _lock_pilot_budget(session, user_id: str, *, lock_user_row: bool = True) -> None:
+    """
+    Serialises budget and quota checks across API and worker processes: a PostgreSQL advisory lock, plus a
+    row lock on the user. SQLite (tests, local development) has neither, so nothing is attempted there. On
+    PostgreSQL a failure is raised: swallowing it would let the check run unlocked and overspend the budget.
+    """
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    await session.execute(text(f"SELECT pg_advisory_xact_lock({PILOT_BUDGET_ADVISORY_LOCK_ID})"))
+    if lock_user_row:
+        from apps.api.src.db.models.user import User
+        await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
 def _get_user_lock(user_id: str) -> asyncio.Lock:
     try:
         loop_id = id(asyncio.get_running_loop())
@@ -335,10 +349,7 @@ class AIVideoService:
                 if existing.status == GenerationStatus.FAILED.value and existing.last_error_code == "DISPATCH_FAILED":
                     logger.info("Retrying generation %s after prior DISPATCH_FAILED", existing.id)
                     async with _PILOT_BUDGET_MUTEX:
-                        try:
-                            await session.execute(text(f"SELECT pg_advisory_xact_lock({PILOT_BUDGET_ADVISORY_LOCK_ID})"))
-                        except Exception:
-                            pass
+                        await _lock_pilot_budget(session, user_id, lock_user_row=False)
 
                         max_budget = getattr(settings, "PILOT_MAX_BUDGET_USD", Decimal("10.00"))
                         current_spend = await cls.get_cumulative_pilot_spend(session)
@@ -366,21 +377,8 @@ class AIVideoService:
 
             # Step 2: Atomic Concurrency-Safe Budget and Quota Check
             async with _PILOT_BUDGET_MUTEX:
-                # Distributed synchronization across worker and API processes via PostgreSQL advisory lock
-                try:
-                    await session.execute(text(f"SELECT pg_advisory_xact_lock({PILOT_BUDGET_ADVISORY_LOCK_ID})"))
-                except Exception:
-                    # Pass gracefully in in-memory SQLite / test environments
-                    pass
-
-                # Row lock on the user record in PostgreSQL
-                try:
-                    from apps.api.src.db.models.user import User
-                    await session.execute(
-                        select(User.id).where(User.id == user_id).with_for_update()
-                    )
-                except Exception:
-                    pass
+                # Distributed synchronization across worker and API processes (PostgreSQL only)
+                await _lock_pilot_budget(session, user_id)
 
                 if estimated_cost_usd == Decimal("0.0000"):
                     estimated_cost_usd = estimate_generation_cost(provider, model, requested_duration)
