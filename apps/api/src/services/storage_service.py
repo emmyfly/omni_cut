@@ -150,11 +150,20 @@ class S3StorageService(BaseStorageService):
             return False
 
     async def file_exists(self, key: str) -> bool:
+        """False only when the object is genuinely not there. A failed check is an error, not "missing"."""
         try:
             await asyncio.to_thread(self.client.head_object, Bucket=self.bucket, Key=key)
             return True
-        except Exception:
-            return False
+        except ClientError as e:
+            code = str(e.response.get("Error", {}).get("Code"))
+            http_status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if http_status == 404 or code in ("404", "NoSuchKey", "NotFound"):
+                return False
+            logger.error(f"Could not check whether an object exists (HTTP {http_status}, {code})")
+            raise StorageUnavailableError("Object storage could not be checked") from e
+        except Exception as e:
+            logger.error(f"Could not check whether an object exists ({type(e).__name__})")
+            raise StorageUnavailableError("Object storage could not be checked") from e
 
     async def delete_file(self, key: str) -> bool:
         try:

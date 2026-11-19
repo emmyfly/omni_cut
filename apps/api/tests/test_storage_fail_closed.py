@@ -81,3 +81,56 @@ async def test_readiness_reports_storage_and_fails_when_it_is_down():
     assert ok.status_code == 200 and ok.json()["storage"] == "connected"
     assert bad.status_code == 503
     assert raised.status_code == 503
+
+
+# ── file_exists: "not there" is not the same as "could not check" ─────────────
+
+def _s3_with(head_object_effect):
+    svc = S3StorageService.__new__(S3StorageService)
+    svc.bucket = "b"
+    svc.client = MagicMock()
+    svc.client.head_object.side_effect = head_object_effect
+    return svc
+
+
+def _client_error(code, http_status):
+    from botocore.exceptions import ClientError
+    return ClientError({"Error": {"Code": code, "Message": "x"}, "ResponseMetadata": {"HTTPStatusCode": http_status}}, "HeadObject")
+
+
+@pytest.mark.asyncio
+async def test_a_missing_object_is_reported_as_not_existing():
+    assert await _s3_with(_client_error("404", 404)).file_exists("k") is False
+    assert await _s3_with(_client_error("NoSuchKey", 404)).file_exists("k") is False
+
+
+@pytest.mark.asyncio
+async def test_an_existing_object_is_reported_as_existing():
+    assert await _s3_with(None).file_exists("k") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effect", [_client_error("403", 403), _client_error("500", 500), ConnectionError("unreachable")])
+async def test_a_failed_check_is_an_error_not_a_false_negative(effect):
+    with pytest.raises(StorageUnavailableError):
+        await _s3_with(effect).file_exists("k")
+
+
+@pytest.mark.asyncio
+async def test_completing_an_upload_during_a_storage_outage_says_storage_is_unavailable(make_user):
+    from unittest.mock import patch
+    headers, _, user_id = await make_user("fe")
+    from conftest import TestingSessionLocal
+    from apps.api.src.db.models.asset import Asset
+    import uuid as _uuid
+    async with TestingSessionLocal() as s:
+        asset = Asset(id=str(_uuid.uuid4()), user_id=user_id, storage_key="k/a.mp4", file_name="a.mp4",
+                      mime_type="video/mp4", file_size_bytes=1, status="pending_upload")
+        s.add(asset)
+        await s.commit()
+        asset_id = asset.id
+    broken = _s3_with(ConnectionError("unreachable"))
+    async with _client() as c:
+        with patch.object(assets_module, "get_storage_service", return_value=broken):
+            res = await c.post(f"/api/v1/assets/{asset_id}/complete-upload", headers=headers)
+    assert res.status_code == 503  # not 400 "File has not been uploaded"
