@@ -1,5 +1,6 @@
 import os
 import logging
+from urllib.parse import urlsplit
 from typing import AsyncGenerator, Dict, Any
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from apps.api.src.core.config import settings
@@ -49,6 +50,37 @@ def create_engine_and_session(db_url: str = None):
 
 
 engine, AsyncSessionLocal = create_engine_and_session()
+
+
+def describe_db_failure(exc: BaseException, db_url: str = None) -> str:
+    """
+    Human-readable diagnosis for a failed database connection. Mentions only the host
+    (never the user, password or project reference) so it is safe to log.
+    """
+    url = db_url or os.getenv("DATABASE_URL", settings.DATABASE_URL)
+    try:
+        host = urlsplit(url.replace("+asyncpg", "", 1)).hostname or "unknown host"
+    except Exception:
+        host = "unknown host"
+    detail = f"{type(exc).__name__}: {exc}".lower()
+
+    if "tenant/user" in detail or "enotfound" in detail:
+        hint = (
+            "The pooler does not recognise the project or user. Check that the Supabase project is not "
+            "paused (restore it in the dashboard), that the pooler host matches the project's region, "
+            "and that the username is in the form postgres.<project-ref>."
+        )
+    elif "password authentication failed" in detail or "invalid password" in detail:
+        hint = "The database rejected the credentials. Check the password in DATABASE_URL."
+    elif "name or service not known" in detail or "could not translate host" in detail or "getaddrinfo" in detail:
+        hint = "The database host name could not be resolved. Check the host in DATABASE_URL."
+    elif "timeout" in detail or "timed out" in detail or "connection refused" in detail:
+        hint = "The database host did not answer. Check that it is running and reachable from this service."
+    elif "ssl" in detail:
+        hint = "The TLS handshake failed. Check the SSL settings for this database."
+    else:
+        hint = "See the underlying error below."
+    return f"Database connection failed (host: {host}). {hint}"
 
 
 async def init_db() -> None:

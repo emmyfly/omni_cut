@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from apps.api.src.core.config import settings
 from apps.api.src.core.logging_sanitizer import SecretRedactionFilter, redact_secrets
-from apps.api.src.db.session import init_db, get_db
+from apps.api.src.db.session import init_db, get_db, describe_db_failure
 from apps.api.src.api.v1.auth import router as auth_router
 from apps.api.src.api.v1.projects import router as projects_router
 from apps.api.src.api.v1.assets import router as assets_router
@@ -70,7 +70,12 @@ async def lifespan(app: FastAPI):
     # Enforce production configuration validation
     settings.validate_production_config(strict_checks=(settings.ENVIRONMENT == "production"))
     logger.info(f"Initializing OmniCut ({settings.ENVIRONMENT} mode)...")
-    await init_db()
+    try:
+        await init_db()
+    except Exception as ex:
+        # Fail the deploy, but say why in plain language (host only, no credentials).
+        logger.critical(describe_db_failure(ex))
+        raise
     logger.info("OmniCut API Server startup completed.")
     yield
     logger.info("OmniCut API Server shutdown.")
