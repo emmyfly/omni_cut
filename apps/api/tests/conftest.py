@@ -37,6 +37,14 @@ async def override_get_db():
 app.dependency_overrides[get_db] = override_get_db
 
 
+@pytest.fixture(autouse=True)
+def _reset_storage_cache():
+    from apps.api.src.services.storage_service import reset_storage_cache
+    reset_storage_cache()
+    yield
+    reset_storage_cache()
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def setup_test_db():
     app.dependency_overrides[get_db] = override_get_db

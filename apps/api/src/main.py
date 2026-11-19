@@ -78,6 +78,11 @@ async def lifespan(app: FastAPI):
         # Fail the deploy, but say why in plain language (host only, no credentials).
         logger.critical(describe_db_failure(ex))
         raise
+    if not settings.USE_LOCAL_STORAGE_FALLBACK:
+        try:
+            await get_storage_service().ensure_ready()  # one-time bucket setup, off the request path
+        except Exception as ex:
+            logger.error(f"Storage startup check failed ({type(ex).__name__}); requests will report 503 until it recovers.")
     if settings.USE_LOCAL_STORAGE_FALLBACK and settings.ENVIRONMENT not in ("development", "test"):
         logger.warning(
             "Storage: LOCAL DISK in a deployed environment. Uploads are lost whenever the container "

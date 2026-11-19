@@ -2,10 +2,12 @@ import asyncio
 import os
 import shutil
 import logging
+import threading
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from apps.api.src.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,10 @@ class BaseStorageService(ABC):
         """True when the backing store can be reached. Local disk is always reachable."""
         return True
 
+    async def ensure_ready(self) -> None:
+        """One-time setup run at startup (e.g. creating a missing bucket). Never on the request path."""
+        return None
+
     @abstractmethod
     async def file_exists(self, key: str) -> bool:
         """Check if an object exists."""
@@ -68,17 +74,32 @@ class S3StorageService(BaseStorageService):
             region_name=settings.S3_REGION,
             config=Config(signature_version="s3v4", s3={"addressing_style": "path"})
         )
-        self._ensure_bucket_exists()
 
-    def _ensure_bucket_exists(self):
+    async def ensure_ready(self) -> None:
+        """Creates the bucket if it is genuinely missing. Runs once at startup, in a thread."""
+        await asyncio.to_thread(self._ensure_bucket_exists)
+
+    def _ensure_bucket_exists(self) -> None:
         try:
             self.client.head_bucket(Bucket=self.bucket)
-        except Exception:
-            try:
-                self.client.create_bucket(Bucket=self.bucket)
-                logger.info(f"Created S3 bucket: {self.bucket}")
-            except Exception as e:
-                logger.warning(f"Could not initialize S3 bucket {self.bucket}: {e}")
+            return
+        except ClientError as e:
+            error = e.response.get("Error", {})
+            http_status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            missing = http_status == 404 or str(error.get("Code")) in ("404", "NoSuchBucket", "NotFound")
+            if not missing:
+                # 403 and provider errors usually mean the bucket exists or storage is struggling.
+                logger.warning(f"Could not verify S3 bucket {self.bucket} (HTTP {http_status}); not creating it")
+                return
+        except Exception as e:
+            logger.warning(f"Could not reach object storage to verify bucket {self.bucket}: {type(e).__name__}")
+            return
+
+        try:
+            self.client.create_bucket(Bucket=self.bucket)
+            logger.info(f"Created S3 bucket: {self.bucket}")
+        except Exception as e:
+            logger.warning(f"Could not create S3 bucket {self.bucket}: {type(e).__name__}")
 
     async def generate_upload_url(self, key: str, content_type: str, expires_in: int = 3600) -> Dict[str, Any]:
         url = self.client.generate_presigned_url(
@@ -205,18 +226,47 @@ class LocalStorageService(BaseStorageService):
         return False
 
 
+_s3_cache: Optional[tuple] = None  # (settings key, service)
+_s3_lock = threading.Lock()
+
+
+def _s3_settings_key() -> tuple:
+    return (
+        settings.S3_ENDPOINT_URL,
+        settings.S3_BUCKET_NAME,
+        settings.S3_ACCESS_KEY,
+        settings.S3_SECRET_KEY,
+        settings.S3_REGION,
+    )
+
+
+def reset_storage_cache() -> None:
+    """Forgets the cached S3 client (used by tests and after configuration changes)."""
+    global _s3_cache
+    with _s3_lock:
+        _s3_cache = None
+
+
 def get_storage_service() -> BaseStorageService:
     if settings.USE_LOCAL_STORAGE_FALLBACK:
         return LocalStorageService()
-    try:
-        return S3StorageService()
-    except Exception as e:
-        # Do NOT fall back to local disk: on a hosted container that disk is wiped on every
-        # redeploy, so uploads would appear to work and then vanish. Fail visibly instead.
-        # Only the exception type is logged; the message can contain endpoint details.
-        logger.critical(
-            f"Object storage could not be initialised ({type(e).__name__}). "
-            "Check S3_ENDPOINT_URL, S3_REGION and the S3 credentials."
-        )
-        raise StorageUnavailableError("Object storage is unavailable") from e
 
+    global _s3_cache
+    key = _s3_settings_key()
+    with _s3_lock:
+        # One boto3 client per process (clients are thread-safe). Rebuilt only if the settings change.
+        if _s3_cache is not None and _s3_cache[0] == key:
+            return _s3_cache[1]
+        try:
+            service = S3StorageService()
+        except Exception as e:
+            # Do NOT fall back to local disk: on a hosted container that disk is wiped on every
+            # redeploy, so uploads would appear to work and then vanish. Fail visibly instead.
+            # Only the exception type is logged; the message can contain endpoint details.
+            logger.critical(
+                f"Object storage could not be initialised ({type(e).__name__}). "
+                "Check S3_ENDPOINT_URL, S3_REGION and the S3 credentials."
+            )
+            raise StorageUnavailableError("Object storage is unavailable") from e
+        _s3_cache = (key, service)
+        return service
