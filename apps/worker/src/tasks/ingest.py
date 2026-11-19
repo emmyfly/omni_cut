@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 async def run_ingestion_logic(asset_id: str, job_id: str, session=None):
     close_session = False
+    asset = None
+    job = None
     if session is None:
         session = AsyncSessionLocal()
         close_session = True
@@ -158,9 +160,4 @@ async def run_ingestion_sync(asset_id: str, job_id: str, db=None):
 @celery_app.task(name="apps.worker.src.tasks.ingest.process_asset_pipeline", bind=True)
 def process_asset_pipeline(self, asset_id: str, job_id: str):
     """Celery background worker entrypoint."""
-    loop = asyncio.get_event_loop()
-    if loop.is_running():
-        return asyncio.ensure_future(run_ingestion_logic(asset_id, job_id))
-    else:
-        return loop.run_until_complete(run_ingestion_logic(asset_id, job_id))
-
+    return asyncio.run(run_ingestion_logic(asset_id, job_id))

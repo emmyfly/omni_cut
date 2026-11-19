@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 import logging
@@ -94,31 +95,33 @@ class S3StorageService(BaseStorageService):
         params: Dict[str, Any] = {"Bucket": self.bucket, "Key": key, "Body": data}
         if content_type:
             params["ContentType"] = content_type
-        self.client.put_object(**params)
+        await asyncio.to_thread(self.client.put_object, **params)
         return key
 
     async def save_local_file(self, key: str, local_file_path: str, content_type: Optional[str] = None) -> str:
         extra_args = {}
         if content_type:
             extra_args["ContentType"] = content_type
-        self.client.upload_file(local_file_path, self.bucket, key, ExtraArgs=extra_args or None)
+        await asyncio.to_thread(
+            self.client.upload_file, local_file_path, self.bucket, key, ExtraArgs=extra_args or None
+        )
         return key
 
     async def download_to_file(self, key: str, destination_path: str) -> str:
         os.makedirs(os.path.dirname(destination_path), exist_ok=True)
-        self.client.download_file(self.bucket, key, destination_path)
+        await asyncio.to_thread(self.client.download_file, self.bucket, key, destination_path)
         return destination_path
 
     async def file_exists(self, key: str) -> bool:
         try:
-            self.client.head_object(Bucket=self.bucket, Key=key)
+            await asyncio.to_thread(self.client.head_object, Bucket=self.bucket, Key=key)
             return True
         except Exception:
             return False
 
     async def delete_file(self, key: str) -> bool:
         try:
-            self.client.delete_object(Bucket=self.bucket, Key=key)
+            await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
             return True
         except Exception as e:
             logger.warning(f"Could not delete S3 object {key}: {e}")

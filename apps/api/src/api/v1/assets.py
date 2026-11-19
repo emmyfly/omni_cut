@@ -164,6 +164,34 @@ async def enrich_asset_response(asset: Asset, storage) -> AssetResponse:
     )
 
 
+async def dispatch_ingestion(asset: Asset, job: Job, db: AsyncSession) -> None:
+    """
+    Runs media ingestion (probe, thumbnail, proxy, waveform).
+
+    With ENABLE_CELERY the work is queued for a worker and the request returns while the
+    asset is still "processing" (clients poll the asset until it is ready or failed).
+    If queueing is disabled or the broker is unreachable, ingestion runs in-process so
+    uploads keep working, at the cost of holding the request open.
+    """
+    from apps.worker.src.tasks.ingest import process_asset_pipeline, run_ingestion_sync
+
+    if settings.ENABLE_CELERY:
+        try:
+            process_asset_pipeline.apply_async(
+                args=[asset.id, job.id],
+                retry=True,
+                retry_policy={"max_retries": 1, "interval_start": 0, "interval_step": 0.2, "interval_max": 0.5},
+            )
+            job.status = "queued"
+            job.progress_percentage = 0
+            await db.commit()
+            return
+        except Exception as ex:
+            logger.warning(f"Could not queue ingestion for asset {asset.id}; running in-process: {ex}")
+
+    await run_ingestion_sync(asset.id, job.id, db)
+
+
 # ── Upload Endpoints ──────────────────────────────────────────
 
 @router.post("/init-upload", response_model=AssetInitUploadResponse)
@@ -228,29 +256,66 @@ async def init_upload(
     )
 
 
+STREAM_CHUNK_BYTES = 1024 * 1024  # 1MB read buffer
+MAX_CHUNK_REQUEST_BYTES = 32 * 1024 * 1024  # upper bound for a single resumable-upload chunk
+
+
+async def _stream_upload_to_path(file: UploadFile, dest_path: str) -> tuple[int, bool]:
+    """
+    Streams an upload to disk without holding it in memory.
+    Returns (bytes_written, header_is_valid). Stops early on an invalid container header,
+    and raises HTTP 413 (removing the partial file) once MAX_UPLOAD_SIZE_BYTES is exceeded.
+    """
+    total = 0
+    first_chunk = True
+    try:
+        with open(dest_path, "wb") as buffer:
+            while chunk := await file.read(STREAM_CHUNK_BYTES):
+                if first_chunk:
+                    first_chunk = False
+                    if not validate_media_magic_bytes(chunk):
+                        return total, False
+                total += len(chunk)
+                if total > settings.MAX_UPLOAD_SIZE_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"File exceeds the {settings.MAX_UPLOAD_SIZE_BYTES // (1024 * 1024)}MB upload limit."
+                    )
+                buffer.write(chunk)
+    except BaseException:
+        _remove_quietly(dest_path)
+        raise
+    return total, True
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 async def _process_direct_upload(asset: Asset, file: UploadFile, db: AsyncSession) -> AssetResponse:
     storage = get_storage_service()
-    total_bytes = 0
     invalid_format = False
 
     if isinstance(storage, LocalStorageService):
         dest_path = storage._get_abs_path(asset.storage_key)
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-        first_chunk = True
-        with open(dest_path, "wb") as buffer:
-            while chunk := await file.read(1024 * 1024):  # 1MB stream buffer
-                if first_chunk:
-                    if not validate_media_magic_bytes(chunk):
-                        invalid_format = True
-                    first_chunk = False
-                buffer.write(chunk)
-                total_bytes += len(chunk)
+        total_bytes, header_ok = await _stream_upload_to_path(file, dest_path)
+        invalid_format = not header_ok
+        if invalid_format:
+            _remove_quietly(dest_path)
     else:
-        content = await file.read()
-        if not validate_media_magic_bytes(content):
-            invalid_format = True
-        total_bytes = len(content)
-        await storage.save_file_bytes(asset.storage_key, content, content_type=file.content_type)
+        # Stage on local disk (never in RAM), then hand the file to object storage.
+        staging_path = os.path.join(CHUNK_TEMP_DIR, f"direct_{asset.id}")
+        try:
+            total_bytes, header_ok = await _stream_upload_to_path(file, staging_path)
+            invalid_format = not header_ok
+            if not invalid_format:
+                await storage.save_local_file(asset.storage_key, staging_path, content_type=file.content_type)
+        finally:
+            _remove_quietly(staging_path)
 
     asset.file_size_bytes = total_bytes
 
@@ -275,8 +340,7 @@ async def _process_direct_upload(asset: Asset, file: UploadFile, db: AsyncSessio
     db.add(job)
     await db.commit()
 
-    from apps.worker.src.tasks.ingest import run_ingestion_sync
-    await run_ingestion_sync(asset.id, job.id, db)
+    await dispatch_ingestion(asset, job, db)
     await db.refresh(asset)
 
     return await enrich_asset_response(asset, storage)
@@ -342,7 +406,12 @@ async def upload_chunk(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found or unauthorized")
 
     temp_assembly_path = os.path.join(CHUNK_TEMP_DIR, f"assembly_{asset.id}")
-    chunk_bytes = await file.read()
+    chunk_bytes = await file.read(MAX_CHUNK_REQUEST_BYTES + 1)
+    if len(chunk_bytes) > MAX_CHUNK_REQUEST_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Chunk exceeds the {MAX_CHUNK_REQUEST_BYTES // (1024 * 1024)}MB per-request limit."
+        )
 
     # Validate container signature on initial chunk
     if chunk_index == 0 and not validate_media_magic_bytes(chunk_bytes):
@@ -355,6 +424,13 @@ async def upload_chunk(
     mode = "wb" if chunk_index == 0 else "ab"
     with open(temp_assembly_path, mode) as f:
         f.write(chunk_bytes)
+
+    if os.path.getsize(temp_assembly_path) > settings.MAX_UPLOAD_SIZE_BYTES:
+        _remove_quietly(temp_assembly_path)
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File exceeds the {settings.MAX_UPLOAD_SIZE_BYTES // (1024 * 1024)}MB upload limit."
+        )
 
     is_complete = (chunk_index >= total_chunks - 1)
 
@@ -384,8 +460,7 @@ async def upload_chunk(
         db.add(job)
         await db.commit()
 
-        from apps.worker.src.tasks.ingest import run_ingestion_sync
-        await run_ingestion_sync(asset.id, job.id, db)
+        await dispatch_ingestion(asset, job, db)
         await db.refresh(asset)
 
     return ChunkUploadResponse(
@@ -433,8 +508,7 @@ async def complete_upload(
     await db.commit()
     await db.refresh(asset)
 
-    from apps.worker.src.tasks.ingest import run_ingestion_sync
-    await run_ingestion_sync(asset.id, job.id, db)
+    await dispatch_ingestion(asset, job, db)
     await db.refresh(asset)
 
     return await enrich_asset_response(asset, storage)

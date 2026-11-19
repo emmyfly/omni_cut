@@ -147,6 +147,40 @@ export async function deleteAsset(assetId: string): Promise<{ asset_id: string; 
   return res.json();
 }
 
+/**
+ * When ingestion is handled by a background worker the upload response is still
+ * "processing"/"pending". Polls the asset until it is ready or failed. Resolves with the
+ * last known asset on timeout so callers never hang forever.
+ */
+export async function waitForAssetProcessing(
+  asset: Asset,
+  { intervalMs = 1500, timeoutMs = 10 * 60 * 1000 }: { intervalMs?: number; timeoutMs?: number } = {}
+): Promise<Asset> {
+  const isDone = (a?: { status?: string }) => !a?.status || a.status === "ready" || a.status === "failed";
+  if (!asset?.id || isDone(asset)) return asset;
+
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  let latest = asset;
+  const deadline = Date.now() + timeoutMs;
+  let consecutiveErrors = 0;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, intervalMs));
+    try {
+      const res = await fetch(`${API_BASE}/assets/${asset.id}`, { headers, cache: "no-store" });
+      if (!res.ok) throw new Error(`status ${res.status}`);
+      latest = await res.json();
+      consecutiveErrors = 0;
+      if (isDone(latest)) return latest;
+    } catch {
+      if (++consecutiveErrors >= 5) return latest;
+    }
+  }
+  return latest;
+}
+
 export async function uploadAssetDirectStream(
   assetId: string,
   file: File,
@@ -170,11 +204,15 @@ export async function uploadAssetDirectStream(
 
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
+        let asset: Asset;
         try {
-          resolve(JSON.parse(xhr.responseText));
+          asset = JSON.parse(xhr.responseText);
         } catch {
           resolve({} as any);
+          return;
         }
+        // The API may queue ingestion for a background worker; wait for the finished asset.
+        waitForAssetProcessing(asset).then(resolve, () => resolve(asset));
       } else {
         try {
           const err = JSON.parse(xhr.responseText);
