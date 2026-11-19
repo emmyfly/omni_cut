@@ -415,7 +415,7 @@ async def submit_render_job(
         task_type="RENDER",
         status="queued",
         progress_percentage=0,
-        result_data={"stage": "Queued for background rendering"}
+        result_data={"stage": "Queued for background rendering", "export_id": export_id}
     )
     db.add(job)
 
@@ -444,6 +444,7 @@ async def submit_render_job(
     }
 
     # Dispatch to Celery worker with graceful BackgroundTasks fallback
+    from apps.api.src.services.job_recovery import mark_runner, RUNNER_INLINE, RUNNER_CELERY
     try:
         render_timeline_task.delay(
             project_id=project.id,
@@ -452,7 +453,9 @@ async def submit_render_job(
             job_id=job_id,
             export_settings=export_settings
         )
+        mark_runner(job, RUNNER_CELERY)
     except Exception:
+        mark_runner(job, RUNNER_INLINE)
         background_tasks.add_task(
             run_render_logic,
             project_id=project.id,
@@ -461,6 +464,7 @@ async def submit_render_job(
             job_id=job_id,
             export_settings=export_settings
         )
+    await db.commit()
 
     return SubmitRenderJobResponse(
         job_id=job_id,

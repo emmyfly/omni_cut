@@ -52,9 +52,10 @@ async def _seed(session):
     timeline = Timeline(id=str(uuid.uuid4()), project_id=project.id, version=1, tracks_data=tl.model_dump(), duration_seconds=1.0)
     session.add(timeline)
     await session.flush()
-    job = Job(project_id=project.id, task_type="RENDER", status="queued", progress_percentage=0, result_data={})
     export = Export(id=str(uuid.uuid4()), project_id=project.id, timeline_id=timeline.id,
                     storage_key="k/e.mp4", status="pending")
+    job = Job(project_id=project.id, task_type="RENDER", status="queued", progress_percentage=0,
+              result_data={"stage": "Queued", "export_id": export.id})
     session.add_all([job, export])
     await session.commit()
     return project, timeline, job, export
@@ -84,8 +85,11 @@ async def test_progress_is_committed_while_the_render_is_still_running(monkeypat
         commit_times = []
         original_commit = session.commit
 
+        results_seen = []
+
         async def spy_commit():
             commit_times.append(time.monotonic())
+            results_seen.append(dict(job.result_data or {}))
             return await original_commit()
 
         monkeypatch.setattr(session, "commit", spy_commit)
@@ -95,6 +99,8 @@ async def test_progress_is_committed_while_the_render_is_still_running(monkeypat
             export_settings={}, session=session)
 
     assert result["export_id"] == export.id
+    # the job keeps pointing at its export through every progress write (stuck-job recovery relies on it)
+    assert all(r.get("export_id") == export.id for r in results_seen), results_seen
     during = [t for t in commit_times if t < finished_at["t"]]
     # Preparation commits (2) plus the "15%" commit happen before encoding starts; the progress
     # updates are the extra commits that happen while the fake render is running.

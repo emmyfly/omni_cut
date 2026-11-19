@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -10,7 +11,8 @@ from sqlalchemy import text
 
 from apps.api.src.core.config import settings
 from apps.api.src.core.logging_sanitizer import SecretRedactionFilter, redact_secrets
-from apps.api.src.db.session import init_db, get_db, describe_db_failure
+from apps.api.src.db.session import init_db, get_db, describe_db_failure, AsyncSessionLocal
+from apps.api.src.services.job_recovery import recover_jobs_after_restart, run_job_reaper
 from apps.api.src.services.storage_service import get_storage_service, StorageUnavailableError
 from apps.api.src.api.v1.auth import router as auth_router
 from apps.api.src.api.v1.projects import router as projects_router
@@ -88,8 +90,30 @@ async def lifespan(app: FastAPI):
             "Storage: LOCAL DISK in a deployed environment. Uploads are lost whenever the container "
             "is redeployed. Set USE_LOCAL_STORAGE_FALLBACK=false and configure S3_* for real storage."
         )
+    # Jobs that run inside this process cannot survive a restart: fail what the last run left behind
+    # (only jobs recorded as running inline; jobs in a Celery worker are left alone).
+    if settings.JOB_RECOVER_ON_STARTUP:
+        try:
+            async with AsyncSessionLocal() as db:
+                await recover_jobs_after_restart(db)
+        except Exception as ex:
+            logger.error(f"Startup job recovery failed ({type(ex).__name__}): {ex}")
+
+    reaper_stop = asyncio.Event()
+    reaper_task = None
+    if settings.JOB_REAPER_ENABLED:
+        reaper_task = asyncio.create_task(
+            run_job_reaper(reaper_stop, interval_seconds=settings.JOB_REAPER_INTERVAL_SECONDS)
+        )
+
     logger.info("OmniCut API Server startup completed.")
     yield
+    reaper_stop.set()
+    if reaper_task:
+        try:
+            await asyncio.wait_for(reaper_task, timeout=5)
+        except Exception:
+            reaper_task.cancel()
     logger.info("OmniCut API Server shutdown.")
 
 

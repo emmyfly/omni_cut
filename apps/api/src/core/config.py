@@ -90,6 +90,12 @@ class Settings(BaseSettings):
     REDIS_SOCKET_TIMEOUT: float = float(os.getenv("REDIS_SOCKET_TIMEOUT", "5.0"))
     REDIS_RETRY_ON_TIMEOUT: bool = os.getenv("REDIS_RETRY_ON_TIMEOUT", "true").lower() == "true"
     ENABLE_CELERY: bool = os.getenv("ENABLE_CELERY", "false").lower() == "true"
+    # Stuck-job recovery. The reaper fails jobs that stopped responding. Jobs running inside the API process
+    # (recorded as runner="inline") cannot survive a restart, so those are failed at startup. That startup step
+    # assumes a single API instance: turn JOB_RECOVER_ON_STARTUP off before running more than one.
+    JOB_REAPER_ENABLED: bool = os.getenv("JOB_REAPER_ENABLED", "true").lower() == "true"
+    JOB_REAPER_INTERVAL_SECONDS: float = float(os.getenv("JOB_REAPER_INTERVAL_SECONDS", "60"))
+    JOB_RECOVER_ON_STARTUP: bool = os.getenv("JOB_RECOVER_ON_STARTUP", "true").lower() == "true"
     CELERY_BROKER_URL: Optional[str] = os.getenv("CELERY_BROKER_URL", None)
     CELERY_RESULT_BACKEND: Optional[str] = os.getenv("CELERY_RESULT_BACKEND", None)
 

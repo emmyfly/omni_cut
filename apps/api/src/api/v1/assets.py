@@ -174,6 +174,7 @@ async def dispatch_ingestion(asset: Asset, job: Job, db: AsyncSession) -> None:
     uploads keep working, at the cost of holding the request open.
     """
     from apps.worker.src.tasks.ingest import process_asset_pipeline, run_ingestion_sync
+    from apps.api.src.services.job_recovery import mark_runner, RUNNER_INLINE, RUNNER_CELERY
 
     if settings.ENABLE_CELERY:
         try:
@@ -184,11 +185,15 @@ async def dispatch_ingestion(asset: Asset, job: Job, db: AsyncSession) -> None:
             )
             job.status = "queued"
             job.progress_percentage = 0
+            mark_runner(job, RUNNER_CELERY)
             await db.commit()
             return
         except Exception as ex:
             logger.warning(f"Could not queue ingestion for asset {asset.id}; running in-process: {ex}")
 
+    # Runs inside this process: record that, so a restart that kills it can be detected.
+    mark_runner(job, RUNNER_INLINE)
+    await db.commit()
     await run_ingestion_sync(asset.id, job.id, db)
 
 
@@ -865,15 +870,19 @@ async def analyze_asset(
     from apps.worker.src.tasks.analyze import analyze_media_task, run_analysis_logic
 
     # Dispatch to Celery worker with graceful BackgroundTasks fallback
+    from apps.api.src.services.job_recovery import mark_runner, RUNNER_INLINE, RUNNER_CELERY
     try:
         analyze_media_task.delay(asset_id=asset.id, job_id=job_id)
+        mark_runner(job, RUNNER_CELERY)
     except Exception:
+        mark_runner(job, RUNNER_INLINE)
         background_tasks.add_task(
             run_analysis_logic,
             asset_id=asset.id,
             job_id=job_id,
             force_reanalyze=force_reanalyze
         )
+    await db.commit()
 
     return {
         "status": "queued",

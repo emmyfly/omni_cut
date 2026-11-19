@@ -116,39 +116,12 @@ class WorkerConcurrencyManager:
         stale_threshold_seconds: int = 900
     ) -> List[str]:
         """
-        Finds jobs stuck in 'processing' status where updated_at exceeds threshold.
-        Safely marks them as failed to unblock projects without corrupting state.
+        Finds jobs stuck in 'processing' with no update for stale_threshold_seconds and fails them, together
+        with the asset or export they were producing. Used by the admin endpoint; the same logic runs
+        automatically (per-kind limits, queued jobs, restart recovery) from services.job_recovery.
         """
-        cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_threshold_seconds)
-        stmt = select(Job).where(
-            Job.status == "processing",
-            Job.updated_at < cutoff
-        )
-        res = await db.execute(stmt)
-        stale_jobs = res.scalars().all()
-        recovered_ids = []
-
-        for job in stale_jobs:
-            job.status = "failed"
-            job.error_message = f"Job timed out after exceeding {stale_threshold_seconds}s limit."
-            recovered_ids.append(job.id)
-
-            # Also update associated exports if rendering
-            if job.task_type == "RENDER":
-                e_stmt = select(Export).where(
-                    Export.project_id == job.project_id,
-                    Export.status == "rendering"
-                )
-                e_res = await db.execute(e_stmt)
-                for exp in e_res.scalars().all():
-                    exp.status = "failed"
-                    exp.error_message = "Render worker timed out."
-
-        if recovered_ids:
-            await db.commit()
-            logger.info(f"Recovered {len(recovered_ids)} stale jobs: {recovered_ids}")
-
-        return recovered_ids
+        from apps.api.src.services.job_recovery import recover_stuck_jobs
+        return await recover_stuck_jobs(db, processing_seconds=stale_threshold_seconds, queued_seconds=None)
 
     @classmethod
     def cleanup_orphaned_temp_files(

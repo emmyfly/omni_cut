@@ -80,7 +80,7 @@ async def run_render_logic(
         if job:
             job.status = "processing"
             job.progress_percentage = 5
-            job.result_data = {"stage": "Preparing assets and media"}
+            job.result_data = {**(job.result_data or {}), "stage": "Preparing assets and media"}
             await session.commit()
 
         export.status = "rendering"
@@ -109,7 +109,7 @@ async def run_render_logic(
 
             if job:
                 job.progress_percentage = 15
-                job.result_data = {"stage": "Compiling timeline and filters"}
+                job.result_data = {**(job.result_data or {}), "stage": "Compiling timeline and filters"}
                 await session.commit()
 
             rendered_output_path = os.path.join(temp_dir, f"output_{export_id}.mp4")
@@ -128,7 +128,7 @@ async def run_render_logic(
                     return
                 async with progress_lock:
                     job.progress_percentage = pct
-                    job.result_data = {"stage": stage_desc}
+                    job.result_data = {**(job.result_data or {}), "stage": stage_desc}
                     try:
                         await session.commit()
                     except Exception as ex:

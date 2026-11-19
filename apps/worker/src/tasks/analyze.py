@@ -86,7 +86,7 @@ async def run_analysis_logic(
         if job:
             job.status = "processing"
             job.progress_percentage = 10
-            job.result_data = {"stage": "Downloading asset for content analysis"}
+            job.result_data = {**(job.result_data or {}), "stage": "Downloading asset for content analysis"}
             await session.commit()
 
         storage = get_storage_service()
@@ -98,7 +98,7 @@ async def run_analysis_logic(
             # Step 1: Scene & Shot Boundary Detection (30%)
             if job:
                 job.progress_percentage = 25
-                job.result_data = {"stage": "Detecting scene cuts and keyframe moments"}
+                job.result_data = {**(job.result_data or {}), "stage": "Detecting scene cuts and keyframe moments"}
                 await session.commit()
 
             scenes = await run_blocking(SceneDetector.detect_scenes, local_media_path, threshold=0.3)
@@ -123,7 +123,7 @@ async def run_analysis_logic(
             # Step 2: Silence Detection (55%)
             if job:
                 job.progress_percentage = 50
-                job.result_data = {"stage": "Analyzing audio cadence and dead air pauses"}
+                job.result_data = {**(job.result_data or {}), "stage": "Analyzing audio cadence and dead air pauses"}
                 await session.commit()
 
             try:
@@ -137,7 +137,7 @@ async def run_analysis_logic(
             # Step 3: Speech Transcription & Diarization (75%)
             if job:
                 job.progress_percentage = 70
-                job.result_data = {"stage": "Transcribing speech and identifying speakers"}
+                job.result_data = {**(job.result_data or {}), "stage": "Transcribing speech and identifying speakers"}
                 await session.commit()
 
             transcript = TranscriptionService.transcribe_audio(
@@ -157,7 +157,7 @@ async def run_analysis_logic(
             # Step 4: Smart Editing Recommendations (90%)
             if job:
                 job.progress_percentage = 90
-                job.result_data = {"stage": "Formulating smart editing recommendations"}
+                job.result_data = {**(job.result_data or {}), "stage": "Formulating smart editing recommendations"}
                 await session.commit()
 
             recommendations = SmartRecommender.generate_recommendations(

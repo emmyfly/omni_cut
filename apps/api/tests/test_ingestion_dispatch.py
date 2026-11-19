@@ -10,7 +10,7 @@ from apps.api.src.core.config import settings
 
 def _fixtures():
     asset = SimpleNamespace(id="asset-1")
-    job = SimpleNamespace(id="job-1", status="processing", progress_percentage=10)
+    job = SimpleNamespace(id="job-1", status="processing", progress_percentage=10, result_data={})
     db = MagicMock()
     db.commit = AsyncMock()
     return asset, job, db
