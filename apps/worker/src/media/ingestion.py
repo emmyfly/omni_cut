@@ -134,16 +134,16 @@ def validate_media_url_safety(url: str, allow_local_for_testing: bool = False) -
 def _generate_mock_test_mp4() -> bytes:
     """Generates a valid 1s H.264/AAC MP4 video with FFmpeg or returns valid MP4 bytes with ftyp atom."""
     try:
-        import subprocess
-        res = subprocess.run(
+        from apps.worker.src.media.process_runner import run_process
+        res = run_process(
             [
                 "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=duration=1.0:size=320x240:rate=25",
                 "-f", "lavfi", "-i", "sine=frequency=440:duration=1.0",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
                 "-f", "mp4", "-movflags", "frag_keyframe+empty_moov", "pipe:1"
             ],
-            capture_output=True,
-            timeout=5.0
+            timeout=5.0,
+            check=False,
         )
         if res.returncode == 0 and len(res.stdout) > 100:
             return res.stdout

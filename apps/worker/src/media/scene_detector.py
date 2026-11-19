@@ -1,8 +1,10 @@
 import os
 import re
-import subprocess
+import subprocess  # only for subprocess.CalledProcessError; processes start via process_runner
 import logging
 from typing import List, Dict, Any, Optional
+
+from apps.worker.src.media.process_runner import run_process, PROBE_TIMEOUT, ANALYSIS_TIMEOUT, KEYFRAME_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +40,7 @@ class SceneDetector:
             video_path
         ]
         try:
-            p_res = subprocess.run(probe_cmd, capture_output=True, text=True, check=True)
+            p_res = run_process(probe_cmd, timeout=PROBE_TIMEOUT, text=True)
             total_duration = float(p_res.stdout.strip() or 0.0)
         except Exception as e:
             logger.warning(f"Failed to probe duration for {video_path}: {e}")
@@ -54,7 +56,7 @@ class SceneDetector:
         ]
 
         try:
-            result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+            result = run_process(cmd, timeout=ANALYSIS_TIMEOUT, text=True)
             output = result.stdout or ""
         except subprocess.CalledProcessError as e:
             output = e.stdout or e.stderr or ""
@@ -141,7 +143,7 @@ class SceneDetector:
                 out_path
             ]
             try:
-                subprocess.run(cmd, capture_output=True, check=True)
+                run_process(cmd, timeout=KEYFRAME_TIMEOUT)
                 if os.path.exists(out_path):
                     keyframe_paths.append(out_path)
                     s["keyframe_path"] = out_path

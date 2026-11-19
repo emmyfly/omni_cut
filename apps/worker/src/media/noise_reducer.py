@@ -1,8 +1,9 @@
 import os
-import subprocess
+import subprocess  # only for subprocess.CalledProcessError; processes start via process_runner
 import logging
 from typing import Dict, Any
 from apps.worker.src.media.ffmpeg_builder import FFmpegError, FFmpegEngine
+from apps.worker.src.media.process_runner import run_process, DENOISE_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ class NoiseReducer:
 
         logger.info(f"Running audio noise reduction: {' '.join(cmd)}")
         try:
-            subprocess.run(cmd, check=True, capture_output=True)
+            run_process(cmd, timeout=DENOISE_TIMEOUT)
         except subprocess.CalledProcessError as e:
             err = e.stderr.decode("utf-8", errors="ignore") if e.stderr else str(e)
             logger.error(f"Noise reduction failed: {err}")

@@ -1,6 +1,5 @@
 import os
 import re
-import subprocess
 import logging
 import tempfile
 import time
@@ -9,6 +8,8 @@ from packages.timeline_spec.src.timeline_schema import (
     TimelineData, TrackType, Clip, Track, Transition, TransitionType, CaptionStyle
 )
 from apps.worker.src.media.ffmpeg_builder import FFmpegError, FFmpegEngine
+from apps.worker.src.media.errors import FFmpegTimeout, ProcessCancelled
+from apps.worker.src.media.process_runner import stream_process
 from apps.worker.src.media.caption_exporter import CaptionExporter
 
 logger = logging.getLogger(__name__)
@@ -411,50 +412,42 @@ class FFmpegRenderEngine:
             progress_callback(15, "Starting video encoding")
 
         # Execute with progress tracking & cancellation support
-        process = subprocess.Popen(
-            cmd,
-            stderr=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            universal_newlines=True
-        )
-
         time_regex = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
         last_progress_pct = 15
-        stderr_buffer: List[str] = []
+
+        def on_line(line: str) -> None:
+            nonlocal last_progress_pct
+            match = time_regex.search(line)
+            if match and total_duration > 0:
+                hours, mins, secs = match.groups()
+                current_sec = int(hours) * 3600 + int(mins) * 60 + float(secs)
+                pct = min(95, 15 + int((current_sec / total_duration) * 80))
+                if pct > last_progress_pct:
+                    last_progress_pct = pct
+                    if progress_callback:
+                        progress_callback(pct, f"Encoding video ({pct}%)")
+
+        # Hard bound based on duration. stream_process enforces it, and checks for cancellation, even if
+        # FFmpeg stops printing (a stalled encode used to block here forever).
+        max_render_timeout = max(180.0, total_duration * 10.0)
 
         try:
-            for line in process.stderr:
-                stderr_buffer.append(line)
-                if is_cancelled and is_cancelled():
-                    process.terminate()
-                    try:
-                        process.wait(timeout=2.0)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                    raise RenderingCancelledException("Rendering job cancelled during encoding.")
-
-                match = time_regex.search(line)
-                if match and total_duration > 0:
-                    hours, mins, secs = match.groups()
-                    current_sec = int(hours) * 3600 + int(mins) * 60 + float(secs)
-                    pct = min(95, 15 + int((current_sec / total_duration) * 80))
-                    if pct > last_progress_pct:
-                        last_progress_pct = pct
-                        if progress_callback:
-                            progress_callback(pct, f"Encoding video ({pct}%)")
-
-            # Hard bounded execution timeout based on duration
-            max_render_timeout = max(180.0, total_duration * 10.0)
             try:
-                process.wait(timeout=max_render_timeout)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                raise FFmpegError(f"Rendering process timed out after {max_render_timeout:.1f} seconds")
+                returncode, tail = stream_process(
+                    cmd,
+                    timeout=max_render_timeout,
+                    on_line=on_line,
+                    should_cancel=is_cancelled,
+                )
+            except ProcessCancelled:
+                raise RenderingCancelledException("Rendering job cancelled during encoding.")
+            except FFmpegTimeout:
+                raise FFmpegTimeout(f"Rendering process timed out after {max_render_timeout:.1f} seconds")
 
-            if process.returncode != 0:
-                full_err = "".join(stderr_buffer[-20:])
-                logger.error(f"FFmpeg failed with exit code {process.returncode}:\n{full_err}")
-                raise FFmpegError(f"FFmpeg process exited with non-zero code {process.returncode}: {full_err}")
+            if returncode != 0:
+                full_err = "".join(tail[-20:])
+                logger.error(f"FFmpeg failed with exit code {returncode}:\n{full_err}")
+                raise FFmpegError(f"FFmpeg process exited with non-zero code {returncode}: {full_err}")
 
         finally:
             if srt_file_path and os.path.exists(srt_file_path):

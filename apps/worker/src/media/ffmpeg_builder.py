@@ -1,15 +1,20 @@
 import os
 import json
 import math
-import subprocess
+import subprocess  # only for subprocess.CalledProcessError; processes start via process_runner
 import logging
 from typing import Dict, Any, List
 
+from apps.worker.src.media.errors import FFmpegError, FFmpegTimeout  # noqa: F401  (re-exported)
+from apps.worker.src.media.process_runner import (
+    run_process,
+    PROBE_TIMEOUT,
+    THUMBNAIL_TIMEOUT,
+    WAVEFORM_TIMEOUT,
+    PROXY_TIMEOUT,
+)
+
 logger = logging.getLogger(__name__)
-
-
-class FFmpegError(Exception):
-    pass
 
 
 class FFmpegEngine:
@@ -28,7 +33,7 @@ class FFmpegEngine:
             file_path
         ]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            result = run_process(cmd, timeout=PROBE_TIMEOUT, text=True)
             probe_data = json.loads(result.stdout)
         except subprocess.CalledProcessError as e:
             logger.error(f"ffprobe failed: {e.stderr}")
@@ -85,7 +90,7 @@ class FFmpegEngine:
         ]
         try:
             logger.info(f"Extracting thumbnail: {' '.join(cmd)}")
-            subprocess.run(cmd, capture_output=True, check=True)
+            run_process(cmd, timeout=THUMBNAIL_TIMEOUT)
             return output_path
         except subprocess.CalledProcessError as e:
             logger.error(f"Thumbnail extraction failed: {e.stderr.decode() if e.stderr else str(e)}")
@@ -117,7 +122,7 @@ class FFmpegEngine:
         ]
         try:
             logger.info(f"Generating proxy: {' '.join(cmd)}")
-            subprocess.run(cmd, capture_output=True, check=True)
+            run_process(cmd, timeout=PROXY_TIMEOUT)
             return output_path
         except subprocess.CalledProcessError as e:
             logger.error(f"Proxy generation failed: {e.stderr.decode() if e.stderr else str(e)}")
@@ -146,7 +151,7 @@ class FFmpegEngine:
             "-"
         ]
         try:
-            proc = subprocess.run(raw_pcm_cmd, capture_output=True, check=True)
+            proc = run_process(raw_pcm_cmd, timeout=WAVEFORM_TIMEOUT)
             raw_bytes = proc.stdout
         except subprocess.CalledProcessError as e:
             # If no audio track present, return zeroed flat peaks

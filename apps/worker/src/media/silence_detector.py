@@ -1,9 +1,10 @@
 import os
 import re
-import subprocess
+import subprocess  # only for subprocess.CalledProcessError; processes start via process_runner
 import logging
 from typing import List, Dict, Any
 from apps.worker.src.media.ffmpeg_builder import FFmpegError
+from apps.worker.src.media.process_runner import run_process, ANALYSIS_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ class SilenceDetector:
         ]
 
         try:
-            result = subprocess.run(cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, check=True)
+            result = run_process(cmd, timeout=ANALYSIS_TIMEOUT, text=True, capture_stdout=False)
             output = result.stderr
         except subprocess.CalledProcessError as e:
             output = e.stderr or ""
