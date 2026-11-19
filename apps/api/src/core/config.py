@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import logging
 from decimal import Decimal
 from typing import List, Optional, Any, Union
 from urllib.parse import urlsplit
@@ -27,16 +28,17 @@ def load_runtime_secret(env_var: str, file_env_var: Optional[str] = None, defaul
                     content = f.read().strip()
                     if content:
                         return content
-            except Exception:
-                pass
+            except Exception as ex:
+                # Never log the content or path: only that a configured secret could not be read.
+                logging.getLogger(__name__).warning(f"Secret file for {env_var} exists but could not be read ({type(ex).__name__})")
     if default_path and os.path.isfile(default_path):
         try:
             with open(default_path, "r", encoding="utf-8") as f:
                 content = f.read().strip()
                 if content:
                     return content
-        except Exception:
-            pass
+        except Exception as ex:
+            logging.getLogger(__name__).warning(f"Secret file for {env_var} exists but could not be read ({type(ex).__name__})")
     return None
 
 

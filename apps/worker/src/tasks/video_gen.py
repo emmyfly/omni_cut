@@ -124,8 +124,8 @@ async def _close_session(session: AsyncSession, gen: Any) -> None:
         try:
             if session.is_active and not session.dirty and not session.new and not session.deleted:
                 await session.commit()
-        except Exception:
-            pass
+        except Exception as ex:
+            logger.warning(f"Could not commit while closing the session ({type(ex).__name__}): {ex}")
     if gen:
         try:
             await anext(gen)

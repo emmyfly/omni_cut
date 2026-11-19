@@ -250,8 +250,8 @@ async def run_render_logic(
         if session:
             try:
                 await session.commit()
-            except Exception:
-                pass
+            except Exception as commit_err:
+                logger.error(f"Could not record the cancellation of render job {job_id}: {commit_err}")
         return {"status": "cancelled", "job_id": job_id}
 
     except Exception as e:
@@ -266,8 +266,8 @@ async def run_render_logic(
         if session:
             try:
                 await session.commit()
-            except Exception:
-                pass
+            except Exception as commit_err:
+                logger.error(f"Could not record the failure of render job {job_id}: {commit_err}")
         raise
 
     finally:

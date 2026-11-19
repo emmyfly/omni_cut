@@ -385,3 +385,35 @@ async def test_ingestion_dispatch_records_where_the_job_runs(celery, expected_ru
          patch("apps.worker.src.tasks.ingest.run_ingestion_sync", new_callable=AsyncMock):
         await dispatch_ingestion(asset, job, db)
     assert job.result_data == {"asset_id": "a1", "runner": expected_runner}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["render", "analyze"])
+async def test_a_broker_outage_is_logged_and_the_work_still_runs_inline(make_user, caplog, endpoint):
+    """The fallback to in-process execution used to be silent; it must say that the broker is down."""
+    from unittest.mock import AsyncMock
+    from httpx import AsyncClient, ASGITransport
+    from apps.api.src.main import app
+    from conftest import TestingSessionLocal
+
+    headers, _, user_id = await make_user("bo")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        if endpoint == "render":
+            project_id = (await c.post("/api/v1/projects", headers=headers, json={"title": "P", "aspect_ratio": "16:9"})).json()["id"]
+            ctx = (patch("apps.api.src.api.v1.edits.render_timeline_task.delay", side_effect=ConnectionError("redis down")),
+                   patch("apps.api.src.api.v1.edits.run_render_logic", AsyncMock()))
+            with ctx[0], ctx[1], caplog.at_level("WARNING"):
+                res = await c.post("/api/v1/edits/render-jobs", headers=headers,
+                                   json={"project_id": project_id, "aspect_ratio": "16:9"})
+        else:
+            async with TestingSessionLocal() as s:
+                asset = Asset(id=str(uuid.uuid4()), user_id=user_id, storage_key="k/a.mp4", file_name="a.mp4",
+                              mime_type="video/mp4", file_size_bytes=1, status="ready")
+                s.add(asset)
+                await s.commit()
+                asset_id = asset.id
+            with patch("apps.worker.src.tasks.analyze.analyze_media_task.delay", side_effect=ConnectionError("redis down")), \
+                 patch("apps.worker.src.tasks.analyze.run_analysis_logic", AsyncMock()), caplog.at_level("WARNING"):
+                res = await c.post(f"/api/v1/assets/{asset_id}/analyze", headers=headers)
+    assert res.status_code == 200, res.text
+    assert any("broker unavailable" in r.getMessage().lower() for r in caplog.records)

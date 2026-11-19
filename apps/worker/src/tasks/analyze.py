@@ -213,8 +213,8 @@ async def run_analysis_logic(
             if session:
                 try:
                     await session.commit()
-                except Exception:
-                    pass
+                except Exception as commit_err:
+                    logger.error(f"Could not record the failure of analysis job {job_id}: {commit_err}")
         raise
 
     finally:

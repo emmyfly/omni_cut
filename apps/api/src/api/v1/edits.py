@@ -1,5 +1,6 @@
 import os
 import uuid
+import logging
 import tempfile
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
@@ -58,6 +59,8 @@ from apps.worker.src.media.smart_recommender import SmartRecommender
 from apps.worker.src.media.ffmpeg_render_engine import FFmpegRenderEngine
 from apps.worker.src.media.noise_reducer import NoiseReducer
 from apps.worker.src.media.format_presets import FormatPresetManager
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/edits", tags=["Video Editing Operations"])
 
@@ -470,7 +473,8 @@ async def submit_render_job(
             export_settings=export_settings
         )
         mark_runner(job, RUNNER_CELERY)
-    except Exception:
+    except Exception as ex:
+        logger.warning(f"Task broker unavailable ({type(ex).__name__}); running the render inside the API")
         mark_runner(job, RUNNER_INLINE)
         background_tasks.add_task(
             run_render_logic,

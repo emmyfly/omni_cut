@@ -874,7 +874,8 @@ async def analyze_asset(
     try:
         analyze_media_task.delay(asset_id=asset.id, job_id=job_id)
         mark_runner(job, RUNNER_CELERY)
-    except Exception:
+    except Exception as ex:
+        logger.warning(f"Task broker unavailable ({type(ex).__name__}); running analysis inside the API")
         mark_runner(job, RUNNER_INLINE)
         background_tasks.add_task(
             run_analysis_logic,
