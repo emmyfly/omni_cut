@@ -38,6 +38,16 @@ app.dependency_overrides[get_db] = override_get_db
 
 
 @pytest.fixture(autouse=True)
+def _reset_rate_limiters():
+    """Limiter state is process-wide; resetting it keeps tests independent of order and of each other."""
+    from apps.api.src.core import rate_limit as rl
+    for limiter in (rl.rate_limit_auth, rl.rate_limit_expensive, rl.rate_limit_render):
+        limiter.reset()
+    rl.login_throttle.reset_all()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_storage_cache():
     from apps.api.src.services.storage_service import reset_storage_cache
     reset_storage_cache()
@@ -74,11 +84,13 @@ async def make_user():
     from apps.api.src.db.models.user import User
     from apps.api.src.core.security import create_access_token
 
-    async def _make(tag: str = "user", tier: str = "free"):
+    async def _make(tag: str = "user", tier: str = "free", password: str = None):
+        from apps.api.src.core.security import get_password_hash
         async with TestingSessionLocal() as session:
             user = User(
                 email=f"{tag}-{uuid.uuid4().hex[:8]}@example.com",
-                hashed_password="!",  # never used: these users do not log in with a password
+                # "!" cannot be logged into; pass a password for tests that sign in through /auth/login
+                hashed_password=get_password_hash(password) if password else "!",
                 full_name=tag,
                 tier=tier,
             )

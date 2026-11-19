@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 24 * 7)))
     RATE_LIMIT_ENABLED: bool = os.getenv("RATE_LIMIT_ENABLED", "true").lower() == "true"
+    # How many reverse proxies in front of the API append to X-Forwarded-For. The client address is the Nth entry
+    # from the right (anything left of that was supplied by the caller). 0 ignores the header.
+    TRUSTED_PROXY_HOPS: int = int(os.getenv("TRUSTED_PROXY_HOPS", "1"))
 
     # --------------------------------------------------------------------------
     # 3. Database (PostgreSQL & SQLite Fallback)

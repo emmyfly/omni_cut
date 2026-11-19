@@ -1,3 +1,5 @@
+import hashlib
+import ipaddress
 import time
 import logging
 from typing import Dict, List, Optional
@@ -9,26 +11,65 @@ from apps.api.src.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+def get_client_ip(request: Request) -> str:
+    """
+    The address to rate-limit by.
+
+    X-Forwarded-For is a list that every proxy appends to, so its left side is whatever the caller sent. Only
+    the entries added by our own proxies are trustworthy: with TRUSTED_PROXY_HOPS = N, the client is the Nth
+    entry from the right. With 0 the header is ignored and the connection address is used.
+    """
+    peer = request.client.host if request.client else "127.0.0.1"
+    hops = settings.TRUSTED_PROXY_HOPS
+    if hops <= 0:
+        return peer
+    header = request.headers.get("x-forwarded-for")
+    if not header:
+        return peer
+    parts = [p.strip() for p in header.split(",") if p.strip()]
+    if not parts:
+        return peer
+    candidate = parts[max(0, len(parts) - hops)]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return peer
+
+
+def _evict(store: Dict[str, List[float]], cutoff: float, max_keys: int) -> None:
+    """Keeps a per-key timestamp store bounded: drop expired keys first, then the least recently active."""
+    if len(store) <= max_keys:
+        return
+    for key in [k for k, v in store.items() if not v or v[-1] <= cutoff]:
+        del store[key]
+    if len(store) > max_keys:
+        target = int(max_keys * 0.9)  # trim below the cap so this does not run on every request
+        for key in sorted(store, key=lambda k: store[k][-1])[: len(store) - target]:
+            del store[key]
+
+
 class InMemoryRateLimiter:
     """
     Sliding window in-memory rate limiter.
     Guards against brute-force attacks and resource exhaustion on expensive routes.
     Note: Scope is local to the current process instance.
     """
-    def __init__(self, requests_per_minute: int = 60):
+    def __init__(self, requests_per_minute: int = 60, max_keys: int = 10000):
         self.requests_per_minute = requests_per_minute
+        self.max_keys = max_keys
         self.window_seconds = 60.0
         self._requests: Dict[str, List[float]] = defaultdict(list)
         self._lock = Lock()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._requests.clear()
 
     def __call__(self, request: Request):
         if not settings.RATE_LIMIT_ENABLED:
             return
 
-        client_ip = request.client.host if request.client else "127.0.0.1"
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            client_ip = forwarded.split(",")[0].strip()
+        client_ip = get_client_ip(request)
 
         now = time.time()
         cutoff = now - self.window_seconds
@@ -44,6 +85,7 @@ class InMemoryRateLimiter:
                 )
             timestamps.append(now)
             self._requests[client_ip] = timestamps
+            _evict(self._requests, cutoff, self.max_keys)
 
 
 class HybridRateLimiter:
@@ -89,10 +131,7 @@ class HybridRateLimiter:
         if not settings.RATE_LIMIT_ENABLED:
             return
 
-        client_id = request.client.host if request.client else "127.0.0.1"
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            client_id = forwarded.split(",")[0].strip()
+        client_id = get_client_ip(request)
 
         r = self._get_redis()
         if r is not None:
@@ -144,7 +183,60 @@ class HybridRateLimiter:
         self._in_memory(request)
 
 
+class LoginThrottle:
+    """
+    Limits failed sign-ins per account, whatever address they come from. This is what stops password
+    guessing: an IP-based limit can be rotated around, an account cannot be. A successful sign-in clears the
+    count. Emails are stored only as hashes. State is per process (the API runs a single worker).
+
+    Trade-off: someone can deliberately fail logins to lock a victim out for up to `window_seconds`. The
+    window is kept short, and only failures count.
+    """
+    def __init__(self, max_failures: int = 8, window_seconds: float = 300.0, max_keys: int = 10000):
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self.max_keys = max_keys
+        self._failures: Dict[str, List[float]] = {}
+        self._lock = Lock()
+
+    @staticmethod
+    def _key(email: str) -> str:
+        return hashlib.sha256((email or "").strip().lower().encode("utf-8")).hexdigest()[:32]
+
+    def reset_all(self) -> None:
+        with self._lock:
+            self._failures.clear()
+
+    def check(self, email: str) -> None:
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        now = time.time()
+        with self._lock:
+            recent = [t for t in self._failures.get(self._key(email), []) if t > now - self.window_seconds]
+            if len(recent) >= self.max_failures:
+                retry_after = max(1, int(self.window_seconds - (now - recent[0])) + 1)
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"Too many failed sign-in attempts. Try again in {retry_after} seconds.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+
+    def record_failure(self, email: str) -> None:
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        now = time.time()
+        key = self._key(email)
+        with self._lock:
+            self._failures[key] = [t for t in self._failures.get(key, []) if t > now - self.window_seconds] + [now]
+            _evict(self._failures, now - self.window_seconds, self.max_keys)
+
+    def reset(self, email: str) -> None:
+        with self._lock:
+            self._failures.pop(self._key(email), None)
+
+
 # Standard rate limiters
+login_throttle = LoginThrottle()
 rate_limit_auth = InMemoryRateLimiter(requests_per_minute=30)
 rate_limit_expensive = InMemoryRateLimiter(requests_per_minute=20)
 rate_limit_render = InMemoryRateLimiter(requests_per_minute=15)
