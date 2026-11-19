@@ -1,3 +1,4 @@
+import logging
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -19,6 +20,8 @@ from apps.api.src.core.security import get_current_user, get_optional_user
 from packages.timeline_spec.src.timeline_schema import (
     TimelineData, CaptionStyle, TrackType, Clip, Transition, TransitionType
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/branding", tags=["Brand Profiles & Creator Identity"])
 
@@ -52,7 +55,11 @@ async def list_brand_profiles(
         profiles = res.scalars().all()
         return [BrandProfileResponse.model_validate(p) for p in profiles]
     except Exception:
-        return []
+        logger.exception("Could not list brand profiles for user %s", current_user.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not load your brand profiles right now. Please try again.",
+        )
 
 
 @router.post("", response_model=BrandProfileResponse, status_code=status.HTTP_201_CREATED)

@@ -39,6 +39,7 @@ import {
 export default function Dashboard() {
   const [activeTab, setActiveTab] = useState<"projects" | "templates" | "branding">("projects");
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsError, setProjectsError] = useState(false);
   const [templates, setTemplates] = useState<any[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [brandProfiles, setBrandProfiles] = useState<any[]>([]);
@@ -71,8 +72,12 @@ export default function Dashboard() {
   const loadAllData = async () => {
     setIsLoading(true);
     try {
+      let projectsFailed = false;
       const [projData, tmplData, brandData, presetData, libData, locData] = await Promise.all([
-        fetchProjects().catch(() => []),
+        fetchProjects().catch(() => {
+          projectsFailed = true; // an empty list would look like lost projects: remember that it failed
+          return [];
+        }),
         fetchTemplates().catch(() => []),
         fetchBrandProfiles().catch(() => []),
         fetchExportPresets().catch(() => []),
@@ -87,6 +92,7 @@ export default function Dashboard() {
       ]);
 
       setProjects(projData);
+      setProjectsError(projectsFailed);
       setTemplates(tmplData);
       setBrandProfiles(brandData);
       setExportPresets(presetData);
@@ -366,6 +372,20 @@ export default function Dashboard() {
               <div className="flex flex-col items-center justify-center py-24 text-slate-500 gap-3">
                 <RefreshCw className="h-8 w-8 animate-spin text-emerald-500" />
                 <p className="text-sm">Loading projects...</p>
+              </div>
+            ) : projectsError && projects.length === 0 ? (
+              <div role="alert" className="border border-red-500/30 rounded-2xl p-12 text-center bg-red-950/20">
+                <h4 className="text-base font-semibold text-white mb-1">We couldn&apos;t load your projects</h4>
+                <p className="text-sm text-slate-400 max-w-sm mx-auto mb-6">
+                  This is a connection problem, not lost work. Your projects are safe. Please try again.
+                </p>
+                <button
+                  onClick={() => loadAllData()}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-sm font-semibold transition-all inline-flex items-center gap-2"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  <span>Try again</span>
+                </button>
               </div>
             ) : projects.length === 0 ? (
               <div className="border border-dashed border-slate-800 rounded-2xl p-12 text-center bg-slate-900/20">

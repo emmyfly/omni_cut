@@ -1,4 +1,5 @@
 import uuid
+import logging
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,8 @@ from apps.api.src.db.models.timeline import Timeline
 from apps.api.src.schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse
 from apps.api.src.core.security import get_current_user, get_optional_user
 from apps.api.src.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
 
@@ -33,7 +36,12 @@ async def list_projects(
         result = await db.execute(stmt)
         return result.scalars().all()
     except Exception:
-        return []
+        # Never answer with an empty list here: that is indistinguishable from "you have no projects".
+        logger.exception("Could not list projects for user %s", current_user.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not load your projects right now. Please try again.",
+        )
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
