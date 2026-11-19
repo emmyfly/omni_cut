@@ -11,6 +11,10 @@ from apps.api.src.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+class StorageUnavailableError(RuntimeError):
+    """Object storage is configured but cannot be used. Never downgraded to local disk silently."""
+
+
 class BaseStorageService(ABC):
     @abstractmethod
     async def generate_upload_url(self, key: str, content_type: str, expires_in: int = 3600) -> Dict[str, Any]:
@@ -36,6 +40,10 @@ class BaseStorageService(ABC):
     async def download_to_file(self, key: str, destination_path: str) -> str:
         """Download an object from storage to local disk."""
         pass
+
+    async def is_healthy(self) -> bool:
+        """True when the backing store can be reached. Local disk is always reachable."""
+        return True
 
     @abstractmethod
     async def file_exists(self, key: str) -> bool:
@@ -111,6 +119,14 @@ class S3StorageService(BaseStorageService):
         os.makedirs(os.path.dirname(destination_path), exist_ok=True)
         await asyncio.to_thread(self.client.download_file, self.bucket, key, destination_path)
         return destination_path
+
+    async def is_healthy(self) -> bool:
+        try:
+            await asyncio.to_thread(self.client.head_bucket, Bucket=self.bucket)
+            return True
+        except Exception as e:
+            logger.error(f"Object storage health check failed: {type(e).__name__}")
+            return False
 
     async def file_exists(self, key: str) -> bool:
         try:
@@ -195,6 +211,12 @@ def get_storage_service() -> BaseStorageService:
     try:
         return S3StorageService()
     except Exception as e:
-        logger.warning(f"Could not connect to S3 storage ({e}). Using local storage fallback.")
-        return LocalStorageService()
+        # Do NOT fall back to local disk: on a hosted container that disk is wiped on every
+        # redeploy, so uploads would appear to work and then vanish. Fail visibly instead.
+        # Only the exception type is logged; the message can contain endpoint details.
+        logger.critical(
+            f"Object storage could not be initialised ({type(e).__name__}). "
+            "Check S3_ENDPOINT_URL, S3_REGION and the S3 credentials."
+        )
+        raise StorageUnavailableError("Object storage is unavailable") from e
 

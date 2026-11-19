@@ -2,7 +2,8 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
@@ -10,6 +11,7 @@ from sqlalchemy import text
 from apps.api.src.core.config import settings
 from apps.api.src.core.logging_sanitizer import SecretRedactionFilter, redact_secrets
 from apps.api.src.db.session import init_db, get_db, describe_db_failure
+from apps.api.src.services.storage_service import get_storage_service, StorageUnavailableError
 from apps.api.src.api.v1.auth import router as auth_router
 from apps.api.src.api.v1.projects import router as projects_router
 from apps.api.src.api.v1.assets import router as assets_router
@@ -76,6 +78,11 @@ async def lifespan(app: FastAPI):
         # Fail the deploy, but say why in plain language (host only, no credentials).
         logger.critical(describe_db_failure(ex))
         raise
+    if settings.USE_LOCAL_STORAGE_FALLBACK and settings.ENVIRONMENT not in ("development", "test"):
+        logger.warning(
+            "Storage: LOCAL DISK in a deployed environment. Uploads are lost whenever the container "
+            "is redeployed. Set USE_LOCAL_STORAGE_FALLBACK=false and configure S3_* for real storage."
+        )
     logger.info("OmniCut API Server startup completed.")
     yield
     logger.info("OmniCut API Server shutdown.")
@@ -93,6 +100,11 @@ app = FastAPI(
     redoc_url=redoc_url,
     lifespan=lifespan
 )
+
+@app.exception_handler(StorageUnavailableError)
+async def storage_unavailable_handler(request: Request, exc: StorageUnavailableError):
+    return JSONResponse(status_code=503, content={"detail": "Storage is temporarily unavailable."})
+
 
 # CORS Middleware
 app.add_middleware(
@@ -133,14 +145,27 @@ async def health_check():
 async def readiness_check(db: AsyncSession = Depends(get_db)):
     try:
         await db.execute(text("SELECT 1"))
-        return {
-            "status": "ready",
-            "database": "connected",
-            "service": settings.PROJECT_NAME,
-        }
     except Exception as ex:
         logger.error(f"Readiness probe failed: {ex}")
         raise HTTPException(status_code=503, detail="Database connection unavailable")
+
+    if settings.USE_LOCAL_STORAGE_FALLBACK:
+        storage_state = "local"
+    else:
+        try:
+            healthy = await get_storage_service().is_healthy()
+        except StorageUnavailableError:
+            healthy = False
+        if not healthy:
+            raise HTTPException(status_code=503, detail="Object storage unavailable")
+        storage_state = "connected"
+
+    return {
+        "status": "ready",
+        "database": "connected",
+        "storage": storage_state,
+        "service": settings.PROJECT_NAME,
+    }
 
 
 @app.get("/", tags=["Root"])
