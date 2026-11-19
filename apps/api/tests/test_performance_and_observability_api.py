@@ -122,7 +122,8 @@ async def test_observability_metrics_endpoint():
     """Verifies operational metrics: CPU, memory, disk, worker limits, queue depths."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        res = await client.get("/api/v1/observability/metrics")
+        with _acting_as(_admin()):
+            res = await client.get("/api/v1/observability/metrics")
         assert res.status_code == 200
         metrics = res.json()
         assert metrics["status"] == "operational"
@@ -180,6 +181,7 @@ async def test_maintenance_endpoints_reject_non_admins():
         with _acting_as(regular):
             assert (await client.post("/api/v1/observability/recover-stale-jobs")).status_code == 403
             assert (await client.post("/api/v1/observability/cleanup-temp")).status_code == 403
+            assert (await client.get("/api/v1/observability/metrics")).status_code == 403
 
 
 @pytest.mark.asyncio

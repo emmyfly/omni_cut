@@ -20,11 +20,12 @@ router = APIRouter(prefix="/observability", tags=["Observability & System Reliab
 @router.get("/metrics")
 async def get_system_metrics(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    admin_user: User = Depends(require_admin)
 ):
     """
     Returns real operational metrics: system resources, job queue depths,
-    active render tasks, and worker concurrency limits.
+    active render tasks, and worker concurrency limits. Admin only: it exposes
+    host capacity and job counts across all users.
     """
     # 1. Host Resources
     cpu_count = os.cpu_count() or 1
