@@ -519,7 +519,13 @@ async def cancel_render_job(
     job.status = "cancelled"
     job.error_message = "Cancelled by user"
 
-    e_stmt = select(Export).where(Export.project_id == job.project_id, Export.status.in_(["queued", "rendering"]))
+    export_id = (job.result_data or {}).get("export_id")
+    if export_id:
+        # The job records the export it produces: cancel that one only (the project may have others running).
+        e_stmt = select(Export).where(Export.id == export_id, Export.status.in_(["queued", "rendering"]))
+    else:
+        # Jobs created before export_id was recorded: fall back to the project's unfinished exports.
+        e_stmt = select(Export).where(Export.project_id == job.project_id, Export.status.in_(["queued", "rendering"]))
     exports = (await db.execute(e_stmt)).scalars().all()
     for exp in exports:
         exp.status = "cancelled"

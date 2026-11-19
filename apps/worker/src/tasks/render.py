@@ -3,6 +3,7 @@ import time
 import tempfile
 import asyncio
 import logging
+import threading
 from typing import Dict, Any, Optional
 from sqlalchemy import select
 
@@ -20,6 +21,9 @@ from apps.api.src.services.storage_service import get_storage_service
 from packages.timeline_spec.src.timeline_schema import TimelineData
 
 logger = logging.getLogger(__name__)
+
+# How often a running render checks whether the user cancelled it (seconds).
+CANCEL_POLL_SECONDS = 2.0
 
 
 async def _get_db_session():
@@ -59,6 +63,16 @@ async def run_render_logic(
 
     export_settings = export_settings or {}
     slot_acquired = False
+    cancel_event = threading.Event()  # read by the render thread; set by the watcher below
+    progress_lock = asyncio.Lock()    # the AsyncSession is shared by progress writes and the watcher
+    watcher = None
+
+    async def stop_watcher():
+        nonlocal watcher
+        if watcher is not None:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+            watcher = None
 
     try:
         await WorkerConcurrencyManager.acquire_render_slot()
@@ -95,6 +109,23 @@ async def run_render_logic(
         assets = (await session.execute(a_stmt)).scalars().all()
         asset_lookup = {a.id: a for a in assets}
 
+        if job:
+            async def watch_for_cancellation():
+                # The cancel endpoint only changes the job row. Notice it and tell the render thread.
+                while True:
+                    await asyncio.sleep(CANCEL_POLL_SECONDS)
+                    async with progress_lock:
+                        try:
+                            await session.refresh(job)
+                        except Exception as ex:
+                            logger.debug(f"Cancellation check skipped: {ex}")
+                            continue
+                        if job.status == "cancelled":
+                            cancel_event.set()
+                            return
+
+            watcher = asyncio.create_task(watch_for_cancellation())
+
         with tempfile.TemporaryDirectory() as temp_dir:
             asset_file_map: Dict[str, str] = {}
             for track in timeline_data.tracks:
@@ -106,11 +137,17 @@ async def run_render_logic(
                         local_path = os.path.join(temp_dir, f"asset_{asset.id}_{os.path.basename(asset.file_name or 'media.mp4')}")
                         await storage.download_to_file(asset.storage_key, local_path)
                         asset_file_map[asset.id] = local_path
+                        if cancel_event.is_set():
+                            raise RenderingCancelledException("Rendering cancelled while preparing assets.")
+
+            if cancel_event.is_set():
+                raise RenderingCancelledException("Rendering cancelled before encoding started.")
 
             if job:
                 job.progress_percentage = 15
                 job.result_data = {**(job.result_data or {}), "stage": "Compiling timeline and filters"}
-                await session.commit()
+                async with progress_lock:
+                    await session.commit()
 
             rendered_output_path = os.path.join(temp_dir, f"output_{export_id}.mp4")
 
@@ -118,7 +155,6 @@ async def run_render_logic(
             # database session belongs to the event loop, so each update is handed to the loop and written
             # one at a time (an AsyncSession cannot run two commits at once).
             loop = asyncio.get_running_loop()
-            progress_lock = asyncio.Lock()
             pending_updates: list = []
             last_persisted = [time.time()]
             last_pct = [15]
@@ -157,11 +193,15 @@ async def run_render_logic(
                     enable_denoise=bool(export_settings.get("enable_denoise", False)),
                     selected_caption_track_id=export_settings.get("selected_caption_track_id"),
                     progress_callback=on_progress,
+                    is_cancelled=cancel_event.is_set,
                 )
             finally:
                 # Let in-flight progress writes finish before this task touches the session again.
                 if pending_updates:
                     await asyncio.gather(*(asyncio.wrap_future(f) for f in pending_updates), return_exceptions=True)
+
+            if cancel_event.is_set():
+                raise RenderingCancelledException("Rendering cancelled before upload.")
 
             # Upload rendered file to persistent storage
             export_storage_key = export.storage_key or f"projects/{project_id}/exports/export_{export_id}.mp4"
@@ -169,6 +209,13 @@ async def run_render_logic(
 
             file_size_mb = round(os.path.getsize(rendered_output_path) / (1024 * 1024), 2)
             download_url = await storage.get_download_url(export_storage_key)
+
+            # A cancel that arrived during the upload must not be overwritten by "completed".
+            await stop_watcher()
+            if job:
+                await session.refresh(job)
+                if job.status == "cancelled":
+                    raise RenderingCancelledException("Rendering cancelled before completion.")
 
             export.width = out_info.get("width", timeline_data.canvas.width)
             export.height = out_info.get("height", timeline_data.canvas.height)
@@ -192,6 +239,7 @@ async def run_render_logic(
             return job.result_data if job else {}
 
     except RenderingCancelledException as cancel_err:
+        await stop_watcher()
         logger.info(f"Render job {job_id} cancelled.")
         if export:
             export.status = "cancelled"
@@ -204,9 +252,10 @@ async def run_render_logic(
                 await session.commit()
             except Exception:
                 pass
-        raise
+        return {"status": "cancelled", "job_id": job_id}
 
     except Exception as e:
+        await stop_watcher()
         logger.error(f"Render job {job_id} failed: {e}", exc_info=True)
         if export:
             export.status = "failed"
@@ -222,6 +271,7 @@ async def run_render_logic(
         raise
 
     finally:
+        await stop_watcher()
         if slot_acquired:
             WorkerConcurrencyManager.release_render_slot()
 
