@@ -12,6 +12,7 @@ from sqlalchemy import text
 from apps.api.src.core.config import settings
 from apps.api.src.core.logging_sanitizer import SecretRedactionFilter, redact_secrets
 from apps.api.src.db.session import init_db, get_db, describe_db_failure, AsyncSessionLocal
+from apps.api.src.db import schema_check
 from apps.api.src.services.job_recovery import recover_jobs_after_restart, run_job_reaper
 from apps.api.src.services.storage_service import get_storage_service, StorageUnavailableError
 from apps.api.src.api.v1.auth import router as auth_router
@@ -90,6 +91,15 @@ async def lifespan(app: FastAPI):
             "Storage: LOCAL DISK in a deployed environment. Uploads are lost whenever the container "
             "is redeployed. Set USE_LOCAL_STORAGE_FALLBACK=false and configure S3_* for real storage."
         )
+    # create_all never alters existing tables: say so loudly if the live schema is behind the models.
+    schema = await schema_check.get_schema_status(force=True)
+    if schema["status"] == "drift":
+        logger.critical(
+            "Database schema is behind the models and queries will fail: "
+            + "; ".join(schema["issues"])
+            + ". Apply a migration (see docs/database_migrations.md)."
+        )
+
     # Jobs that run inside this process cannot survive a restart: fail what the last run left behind
     # (only jobs recorded as running inline; jobs in a Celery worker are left alone).
     if settings.JOB_RECOVER_ON_STARTUP:
@@ -193,6 +203,8 @@ async def readiness_check(db: AsyncSession = Depends(get_db)):
         "status": "ready",
         "database": "connected",
         "storage": storage_state,
+        # Reported, but never fails readiness: a missing column breaks some queries, not the whole service.
+        "schema": await schema_check.get_schema_status(),
         "service": settings.PROJECT_NAME,
     }
 

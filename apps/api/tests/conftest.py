@@ -38,6 +38,17 @@ app.dependency_overrides[get_db] = override_get_db
 
 
 @pytest.fixture(autouse=True)
+def _hermetic_schema_check():
+    """The schema check inspects the app's configured database, which tests replace; default it to 'healthy'."""
+    from unittest.mock import AsyncMock, patch
+    from apps.api.src.db import schema_check
+    schema_check.reset_schema_cache()
+    with patch.object(schema_check, "find_schema_issues", AsyncMock(return_value=[])):
+        yield
+    schema_check.reset_schema_cache()
+
+
+@pytest.fixture(autouse=True)
 def _reset_rate_limiters():
     """Limiter state is process-wide; resetting it keeps tests independent of order and of each other."""
     from apps.api.src.core import rate_limit as rl

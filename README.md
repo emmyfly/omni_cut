@@ -281,6 +281,7 @@ npm --prefix apps/web run build
 
 ## 📚 Documentation
 - [`docs/`](docs/) — deployment architecture, configuration, infrastructure planning and the release candidate notes.
+- [`docs/database_migrations.md`](docs/database_migrations.md) — how schema changes are made and applied, and how the live database is checked for drift.
 - [`docs/reports/`](docs/reports/) — dated phase audits and verification reports (AI video studio phases 3–4, deployment readiness for phase 4.5). Historical records, not required reading for development.
 
 ---
