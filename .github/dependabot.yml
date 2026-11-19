@@ -1,0 +1,17 @@
+version: 2
+
+# Dependabot proposes upgrades as pull requests; CI (ci.yml) must pass before any of them is merged.
+# Python is deliberately not listed: its exact versions live in constraints.txt, which is refreshed on
+# purpose with scripts/refresh_constraints.sh, followed by a full test run.
+updates:
+  - package-ecosystem: npm
+    directory: /apps/web
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
