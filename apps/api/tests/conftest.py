@@ -1,3 +1,4 @@
+import uuid
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
@@ -11,6 +12,7 @@ from apps.api.src.core.config import settings
 # Force local storage and mock AI for all tests
 settings.USE_LOCAL_STORAGE_FALLBACK = True
 settings.AI_PROVIDER = "mock"
+settings.ALLOW_MOCK_PAYMENTS = True  # tests use the explicit mock gateway
 
 TEST_DB_URL = "sqlite+aiosqlite:///file:testdb_mem?mode=memory&cache=shared&uri=true"
 test_engine = create_async_engine(
@@ -52,3 +54,30 @@ async def setup_test_db():
 
 
 
+
+
+@pytest_asyncio.fixture
+async def make_user():
+    """
+    Creates a user straight in the test database and returns (auth_headers, login_token, user_id).
+    Going through /auth/register and /auth/login would exhaust the in-memory auth rate limiter
+    (30 requests/minute) across a full test run.
+    """
+    from apps.api.src.db.models.user import User
+    from apps.api.src.core.security import create_access_token
+
+    async def _make(tag: str = "user", tier: str = "free"):
+        async with TestingSessionLocal() as session:
+            user = User(
+                email=f"{tag}-{uuid.uuid4().hex[:8]}@example.com",
+                hashed_password="!",  # never used: these users do not log in with a password
+                full_name=tag,
+                tier=tier,
+            )
+            session.add(user)
+            await session.commit()
+            await session.refresh(user)
+            token = create_access_token({"sub": user.id, "email": user.email})
+            return {"Authorization": f"Bearer {token}"}, token, user.id
+
+    return _make

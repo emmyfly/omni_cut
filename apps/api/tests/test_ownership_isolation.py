@@ -12,16 +12,6 @@ from apps.api.src.db.models.asset import Asset
 from apps.api.src.db.models.job import Job
 
 
-async def _register_and_login(client: AsyncClient, tag: str) -> dict:
-    email = f"{tag}-{uuid.uuid4().hex[:8]}@example.com"
-    password = "correct-horse-battery"
-    reg = await client.post("/api/v1/auth/register", json={"email": email, "password": password, "full_name": tag})
-    assert reg.status_code == 200, reg.text
-    login = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
-    assert login.status_code == 200, login.text
-    return {"Authorization": f"Bearer {login.json()['access_token']}"}
-
-
 async def _db_session():
     gen = app.dependency_overrides[get_db]()
     session = await gen.__anext__()
@@ -29,11 +19,11 @@ async def _db_session():
 
 
 @pytest.mark.asyncio
-async def test_users_cannot_access_each_others_resources():
+async def test_users_cannot_access_each_others_resources(make_user):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        alice = await _register_and_login(client, "alice")
-        bob = await _register_and_login(client, "bob")
+        alice, _, alice_id = await make_user("alice")
+        bob, _, _ = await make_user("bob")
 
         created = await client.post(
             "/api/v1/projects", headers=alice, json={"title": "Alice private", "aspect_ratio": "16:9"}
@@ -61,13 +51,11 @@ async def test_users_cannot_access_each_others_resources():
 
 
 @pytest.mark.asyncio
-async def test_job_status_is_scoped_to_owner_including_projectless_jobs():
+async def test_job_status_is_scoped_to_owner_including_projectless_jobs(make_user):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        alice = await _register_and_login(client, "alice")
-        bob = await _register_and_login(client, "bob")
-
-        alice_id = (await client.get("/api/v1/auth/me", headers=alice)).json()["id"]
+        alice, _, alice_id = await make_user("alice")
+        bob, _, _ = await make_user("bob")
 
         gen, session = await _db_session()
         try:

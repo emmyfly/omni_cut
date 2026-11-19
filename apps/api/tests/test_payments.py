@@ -118,10 +118,18 @@ async def test_paystack_webhook():
                 "status": "success"
             }
         }
-        wb_res = await client.post(
-            "/api/v1/payments/webhook/paystack",
-            json=webhook_payload
-        )
+        # Webhooks are only trusted with a valid HMAC-SHA512 signature made with the gateway key.
+        import hashlib, hmac, json
+        from unittest.mock import patch
+        test_key = "sk_test_webhook_signing_key_for_unit_tests"
+        body = json.dumps(webhook_payload).encode()
+        signature = hmac.new(test_key.encode(), body, hashlib.sha512).hexdigest()
+        with patch.object(settings, "PAYSTACK_SECRET_KEY", test_key):
+            wb_res = await client.post(
+                "/api/v1/payments/webhook/paystack",
+                content=body,
+                headers={"content-type": "application/json", "x-paystack-signature": signature},
+            )
         assert wb_res.status_code == 200
         assert wb_res.json()["status"] == "ok"
 

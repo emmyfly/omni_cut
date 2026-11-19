@@ -13,7 +13,8 @@ from apps.api.src.core.config import settings
 from apps.api.src.services.payment_service import (
     PRICING_PLANS,
     PaystackService,
-    FlutterwaveService
+    FlutterwaveService,
+    PaymentGatewayNotConfigured,
 )
 from apps.api.src.schemas.payment import (
     PlanResponse,
@@ -54,24 +55,27 @@ async def initialize_payment(
     reference = f"omni_{uuid.uuid4().hex[:12]}"
     callback_url = f"{settings.FRONTEND_URL}/billing?reference={reference}&provider={provider}"
 
-    if provider == "paystack":
-        init_res = await PaystackService.initialize_payment(
-            email=current_user.email,
-            amount_major=amount,
-            currency=currency,
-            reference=reference,
-            callback_url=callback_url
-        )
-        checkout_url = init_res.get("authorization_url", callback_url)
-    else:
-        init_res = await FlutterwaveService.initialize_payment(
-            email=current_user.email,
-            amount_major=amount,
-            currency=currency,
-            reference=reference,
-            redirect_url=callback_url
-        )
-        checkout_url = init_res.get("link", callback_url)
+    try:
+        if provider == "paystack":
+            init_res = await PaystackService.initialize_payment(
+                email=current_user.email,
+                amount_major=amount,
+                currency=currency,
+                reference=reference,
+                callback_url=callback_url
+            )
+            checkout_url = init_res.get("authorization_url", callback_url)
+        else:
+            init_res = await FlutterwaveService.initialize_payment(
+                email=current_user.email,
+                amount_major=amount,
+                currency=currency,
+                reference=reference,
+                redirect_url=callback_url
+            )
+            checkout_url = init_res.get("link", callback_url)
+    except PaymentGatewayNotConfigured:
+        raise HTTPException(status_code=503, detail="Payments are temporarily unavailable.")
 
     # Persist pending transaction
     tx = PaymentTransaction(
@@ -126,12 +130,15 @@ async def verify_payment(
         )
 
     # Verify with appropriate provider
-    if tx.provider == "paystack":
-        verify_res = await PaystackService.verify_payment(reference)
-        is_success = verify_res.get("status") == "success"
-    else:
-        verify_res = await FlutterwaveService.verify_payment(reference)
-        is_success = verify_res.get("status") in ["successful", "success"]
+    try:
+        if tx.provider == "paystack":
+            verify_res = await PaystackService.verify_payment(reference)
+            is_success = verify_res.get("status") == "success"
+        else:
+            verify_res = await FlutterwaveService.verify_payment(reference)
+            is_success = verify_res.get("status") in ["successful", "success"]
+    except PaymentGatewayNotConfigured:
+        raise HTTPException(status_code=503, detail="Payments are temporarily unavailable.")
 
     if is_success:
         tx.status = "success"

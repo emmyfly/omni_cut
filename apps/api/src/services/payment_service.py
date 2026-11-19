@@ -7,6 +7,35 @@ from apps.api.src.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_WEBHOOK_SECRET = "dev-webhook-secret-key-123"
+
+
+class PaymentGatewayNotConfigured(RuntimeError):
+    """A gateway call was needed but no credentials exist and mock mode is not enabled."""
+
+
+def _use_real_gateway(secret_key: Optional[str], gateway: str) -> bool:
+    """
+    True when real credentials exist. False only when mock responses were explicitly enabled
+    (ALLOW_MOCK_PAYMENTS, development and tests). Otherwise raises, so a missing key can never
+    turn into a payment that looks successful.
+    """
+    if secret_key:
+        return True
+    if settings.ALLOW_MOCK_PAYMENTS:
+        return False
+    raise PaymentGatewayNotConfigured(f"{gateway} is not configured")
+
+
+def _flutterwave_webhook_secret() -> Optional[str]:
+    """The configured webhook secret; the published development default does not count as configured."""
+    secret = settings.PAYMENT_WEBHOOK_SECRET
+    if not secret:
+        return None
+    if secret == DEFAULT_WEBHOOK_SECRET and not settings.ALLOW_MOCK_PAYMENTS:
+        return None
+    return secret
+
 PRICING_PLANS = {
     "creator_pro": {
         "tier_id": "creator_pro",
@@ -57,8 +86,8 @@ class PaystackService:
         Initializes a transaction with Paystack.
         Note: Paystack expects amount in Kobo for NGN (1 NGN = 100 kobo) or cents for USD.
         """
-        if not settings.PAYSTACK_SECRET_KEY:
-            # Dev mock fallback
+        if not _use_real_gateway(settings.PAYSTACK_SECRET_KEY, "Paystack"):
+            # Explicit dev/test mock (ALLOW_MOCK_PAYMENTS)
             return {
                 "authorization_url": f"{callback_url}?reference={reference}&status=success&mock=true",
                 "reference": reference,
@@ -93,8 +122,8 @@ class PaystackService:
         """
         Verifies a transaction reference with Paystack.
         """
-        if not settings.PAYSTACK_SECRET_KEY:
-            # Dev mock fallback
+        if not _use_real_gateway(settings.PAYSTACK_SECRET_KEY, "Paystack"):
+            # Explicit dev/test mock (ALLOW_MOCK_PAYMENTS)
             return {
                 "status": "success",
                 "reference": reference,
@@ -125,14 +154,15 @@ class PaystackService:
 
     @classmethod
     def verify_webhook_signature(cls, payload_bytes: bytes, signature_header: Optional[str]) -> bool:
+        # Fail closed: an event is trusted only if it carries a valid signature made with our key.
         if not signature_header or not settings.PAYSTACK_SECRET_KEY:
-            return True  # Allow in dev if key not configured
+            return False
         expected_sig = hmac.new(
             settings.PAYSTACK_SECRET_KEY.encode("utf-8"),
             payload_bytes,
             hashlib.sha512
         ).hexdigest()
-        return hmac.compare_digest(expected_sig, signature_header)
+        return hmac.compare_digest(expected_sig.encode("utf-8"), signature_header.encode("utf-8"))
 
 
 class FlutterwaveService:
@@ -147,7 +177,7 @@ class FlutterwaveService:
         reference: str,
         redirect_url: str
     ) -> Dict[str, Any]:
-        if not settings.FLUTTERWAVE_SECRET_KEY:
+        if not _use_real_gateway(settings.FLUTTERWAVE_SECRET_KEY, "Flutterwave"):
             return {
                 "link": f"{redirect_url}?tx_ref={reference}&status=successful&mock=true",
                 "reference": reference
@@ -184,7 +214,7 @@ class FlutterwaveService:
 
     @classmethod
     async def verify_payment(cls, reference: str, transaction_id: Optional[str] = None) -> Dict[str, Any]:
-        if not settings.FLUTTERWAVE_SECRET_KEY:
+        if not _use_real_gateway(settings.FLUTTERWAVE_SECRET_KEY, "Flutterwave"):
             return {
                 "status": "successful",
                 "reference": reference,
@@ -215,7 +245,9 @@ class FlutterwaveService:
 
     @classmethod
     def verify_webhook_signature(cls, signature_header: Optional[str]) -> bool:
-        if not settings.PAYMENT_WEBHOOK_SECRET or not signature_header:
-            return True
-        return signature_header == settings.PAYMENT_WEBHOOK_SECRET
+        # Fail closed: no configured secret, or no hash on the request, means the event is not trusted.
+        secret = _flutterwave_webhook_secret()
+        if not secret or not signature_header:
+            return False
+        return hmac.compare_digest(signature_header.encode("utf-8"), secret.encode("utf-8"))
 

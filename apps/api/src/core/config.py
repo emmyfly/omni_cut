@@ -205,6 +205,9 @@ class Settings(BaseSettings):
     FLUTTERWAVE_PUBLIC_KEY: Optional[str] = os.getenv("FLUTTERWAVE_PUBLIC_KEY", None)
     PAYMENT_WEBHOOK_SECRET: str = os.getenv("PAYMENT_WEBHOOK_SECRET", "dev-webhook-secret-key-123")
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    # Explicit opt-in for fake gateway responses (local development and tests only).
+    # Never enable in a deployed environment: it makes every payment look successful.
+    ALLOW_MOCK_PAYMENTS: bool = os.getenv("ALLOW_MOCK_PAYMENTS", "false").lower() == "true"
 
     # --------------------------------------------------------------------------
     # 11. AI Video Studio & Sandbox Pilot Controls (AI-V6 Phase 4.1)
@@ -283,6 +286,12 @@ class Settings(BaseSettings):
                     raise ValueError(
                         "CRITICAL SECURITY ERROR: Running in production with default PAYMENT_WEBHOOK_SECRET! "
                         "Set a cryptographically secure webhook secret."
+                    )
+
+                # 4b. Mock payment responses make every payment look successful
+                if self.ALLOW_MOCK_PAYMENTS:
+                    raise ValueError(
+                        "CRITICAL SECURITY ERROR: ALLOW_MOCK_PAYMENTS must be false in production."
                     )
 
                 # 5. CORS origins validation (no wildcard allowed in production)

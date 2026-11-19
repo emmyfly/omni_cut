@@ -13,26 +13,18 @@ def _client():
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
-async def _login(client) -> tuple[dict, str]:
-    email = f"media-{uuid.uuid4().hex[:8]}@example.com"
-    await client.post("/api/v1/auth/register", json={"email": email, "password": "correct-horse-battery"})
-    res = await client.post("/api/v1/auth/login", json={"email": email, "password": "correct-horse-battery"})
-    token = res.json()["access_token"]
-    return {"Authorization": f"Bearer {token}"}, token
-
-
 @pytest.mark.asyncio
-async def test_media_token_requires_authentication_when_auth_is_required():
+async def test_media_token_requires_authentication_when_auth_is_required(make_user):
     with patch.object(settings, "REQUIRE_AUTH", True):
         async with _client() as c:
             assert (await c.post("/api/v1/auth/media-token")).status_code == 401
 
 
 @pytest.mark.asyncio
-async def test_media_token_works_on_media_endpoints_via_query_string():
+async def test_media_token_works_on_media_endpoints_via_query_string(make_user):
     with patch.object(settings, "REQUIRE_AUTH", True):
         async with _client() as c:
-            headers, _ = await _login(c)
+            headers, _, _ = await make_user("media")
             res = await c.post("/api/v1/auth/media-token", headers=headers)
             assert res.status_code == 200
             body = res.json()
@@ -46,19 +38,19 @@ async def test_media_token_works_on_media_endpoints_via_query_string():
 
 
 @pytest.mark.asyncio
-async def test_login_token_is_not_accepted_in_the_query_string():
+async def test_login_token_is_not_accepted_in_the_query_string(make_user):
     with patch.object(settings, "REQUIRE_AUTH", True):
         async with _client() as c:
-            _, login_token = await _login(c)
+            _, login_token, _ = await make_user("media")
             res = await c.get(f"/api/v1/assets/{uuid.uuid4()}/preview", params={"access_token": login_token})
             assert res.status_code == 401
 
 
 @pytest.mark.asyncio
-async def test_media_token_is_not_a_login_token():
+async def test_media_token_is_not_a_login_token(make_user):
     with patch.object(settings, "REQUIRE_AUTH", True):
         async with _client() as c:
-            headers, _ = await _login(c)
+            headers, _, _ = await make_user("media")
             media = (await c.post("/api/v1/auth/media-token", headers=headers)).json()["access_token"]
             as_bearer = await c.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {media}"})
             assert as_bearer.status_code == 401
