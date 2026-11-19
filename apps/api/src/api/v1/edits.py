@@ -40,6 +40,7 @@ from apps.api.src.schemas.edit_plan import (
 )
 from apps.api.src.services.storage_service import get_storage_service
 from apps.api.src.core.security import get_current_user
+from apps.api.src.core.config import settings
 from apps.api.src.core.rate_limit import rate_limit_render, rate_limit_expensive
 from apps.api.src.ai.provider_factory import get_ai_provider
 from apps.api.src.ai.compiler import EditPlanCompiler
@@ -52,7 +53,7 @@ from apps.worker.src.media.caption_generator import CaptionGenerator
 from apps.worker.src.media.caption_exporter import CaptionExporter
 from apps.worker.src.media.subtitle_parser import SubtitleParser, SubtitleParseError
 from apps.worker.src.media.caption_qc import CaptionQualityChecker
-from apps.worker.src.media.translation_service import TranslationService
+from apps.worker.src.media.translation_service import TranslationService, TranslationUnavailable
 from apps.worker.src.media.smart_recommender import SmartRecommender
 from apps.worker.src.media.ffmpeg_render_engine import FFmpegRenderEngine
 from apps.worker.src.media.noise_reducer import NoiseReducer
@@ -78,7 +79,7 @@ class SilenceRemovalResponse(BaseModel):
 class GenerateCaptionsRequest(BaseModel):
     project_id: str
     asset_id: str
-    sample_text: Optional[str] = None
+    sample_text: Optional[str] = Field(None, max_length=5000)  # the user's own script
     style_preset: Optional[str] = "pop"
 
 
@@ -204,6 +205,18 @@ async def generate_captions(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    # There is no speech recognition yet, so the words must come from the user. Without them we refuse
+    # rather than invent captions (the old behaviour put a fixed marketing sentence on every video).
+    script = (payload.sample_text or "").strip()
+    if not script and not settings.ALLOW_PLACEHOLDER_AI:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=(
+                "Automatic captions from speech are not available yet. "
+                "Provide your script in 'sample_text' to create evenly timed captions."
+            ),
+        )
+
     stmt = select(Project).where(Project.id == payload.project_id, Project.user_id == current_user.id)
     res = await db.execute(stmt)
     project = res.scalar_one_or_none()
@@ -218,9 +231,9 @@ async def generate_captions(
 
     parsed_tl = TimelineData(**current_timeline.tracks_data)
 
-    # Generate sample speech words aligned to duration
+    # Spread the words evenly over the timeline. This is NOT aligned to the speech.
     total_dur = max(2.0, parsed_tl.duration_seconds)
-    sample_phrase = payload.sample_text or "Welcome to OmniCut Studio. The premier African AI video editing suite."
+    sample_phrase = script or "Welcome to OmniCut Studio. The premier African AI video editing suite."
     words = sample_phrase.split()
     word_duration = total_dur / len(words)
 
@@ -253,7 +266,10 @@ async def generate_captions(
         version=next_version,
         tracks_data=new_tl_data.model_dump(),
         duration_seconds=new_tl_data.duration_seconds,
-        change_summary=f"Generated {len(cues)} auto-caption cues"
+        change_summary=(
+            f"Generated {len(cues)} caption cues from your script (evenly timed, not aligned to speech)"
+            if script else f"Generated {len(cues)} auto-caption cues"
+        )
     )
     db.add(new_timeline)
     project.active_timeline_id = new_tl_id
@@ -1394,6 +1410,8 @@ async def translate_subtitles(
             source_track_id=payload.source_track_id,
             target_language=payload.target_language
         )
+    except TranslationUnavailable as unavailable:
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(unavailable))
     except ValueError as val_err:
         raise HTTPException(status_code=400, detail=str(val_err))
 

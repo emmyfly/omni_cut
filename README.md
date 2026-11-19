@@ -21,10 +21,12 @@ OmniCut is an enterprise-grade, AI-powered non-destructive video editing platfor
 - **Safe Area & Aspect Presets:** Native support for 16:9 (YouTube), 9:16 (TikTok / Reels / Shorts), 1:1 (Square), and 4:5 (Social Feed).
 
 ### 2. Multimodal AI Video Intelligence
-- **AI Video Copilot:** Integration with Gemini 1.5 Pro and GPT-4o for natural language editing instructions, transcript-aware trimming, and highlights detection.
-- **Automated Scene Detection:** Scene change identification, silence stripping, and key visual extraction.
-- **Multilingual Captions & Diarization:** Multi-speaker diarization and speech-to-text with support for English, Yorùbá, Hausa, Igbo, and Swahili.
+- **AI Video Copilot:** Natural-language editing instructions (Gemini / GPT-4o providers) compiled into validated, non-destructive timeline edits: trims, aspect-ratio changes, transitions, audio mute/enhance. Silence removal is available as its own tool, not inside AI plans yet.
+- **Content Analysis:** Scene-change detection with keyframes and silence detection (FFmpeg-based) with editing recommendations.
+- **Captions:** Caption tracks with styling, SRT/VTT import and export, and burned-in rendering. You can create evenly timed captions from your own script.
 - **Subtitle Interoperability:** Full bidirectional SRT and WebVTT import/export with styled burned-in caption rendering.
+
+> **Not implemented yet:** speech-to-text (transcription), speaker diarization, and translation into Yorùbá, Hausa, Igbo, Nigerian Pidgin or Swahili. The code paths exist as placeholders; they return "not available yet" by default and only produce sample output when `ALLOW_PLACEHOLDER_AI=true` (development only, refused in production). See `docs/reports/` for history.
 
 ### 3. Emerging Market & African Localization
 - **Culturally Attuned Templates:** Pre-designed, parameterizable presets for Afrobeats visualizers, Nollywood cinematic trailers, tech explainers, comedy skits, and social commerce promos.

@@ -9,6 +9,7 @@ from packages.timeline_spec.src.timeline_schema import (
     Transition, TransitionType
 )
 from apps.worker.src.media.timeline_ops import TimelineOperations
+from apps.api.src.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,20 @@ class EditPlanCompiler:
             params = item.get("parameters", {})
             if not isinstance(params, dict):
                 params = {}
+
+            # Plans may not contain edits that would be built on invented data.
+            if not settings.ALLOW_PLACEHOLDER_AI:
+                if action_type == EditActionType.REMOVE_SILENCE:
+                    validation_warnings.append(
+                        "Silence removal is not available in AI plans yet (it needs audio analysis). "
+                        "Use the Remove Silence tool instead."
+                    )
+                    continue
+                if action_type == EditActionType.ADD_CAPTION_TRACK:
+                    validation_warnings.append(
+                        "Captions cannot be generated from speech yet: an empty caption track will be added. "
+                        "Add your own text or import an SRT/VTT file."
+                    )
 
             # Security sanitization: reject any shell command / code injection attempts
             is_malicious = False
@@ -358,7 +373,7 @@ class EditPlanCompiler:
         )
         duration = min(timeline.duration_seconds or 10.0, media_dur)
 
-        if not caption_track.cues:
+        if not caption_track.cues and settings.ALLOW_PLACEHOLDER_AI:
             distinguish = bool(params.get("distinguish_speakers", False))
             sample_phrases = [
                 ("Welcome to OmniCut Studio", "speaker_0", "Speaker 1"),
@@ -402,6 +417,8 @@ class EditPlanCompiler:
 
     @classmethod
     def _apply_remove_silence(cls, timeline: TimelineData, params: Dict[str, Any]):
+        if not settings.ALLOW_PLACEHOLDER_AI:
+            return  # never cut at invented timestamps
         first_asset_clip = None
         for track in timeline.tracks:
             for clip in track.clips:

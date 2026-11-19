@@ -13,6 +13,16 @@ from apps.worker.src.media.translation_service import TranslationService
 from apps.worker.src.media.ffmpeg_render_engine import FFmpegRenderEngine
 
 
+@pytest.fixture(autouse=True)
+def _placeholder_ai_enabled():
+    """These tests exercise the placeholder transcription/translation paths, which are off by default."""
+    from apps.api.src.core.config import settings
+    previous = settings.ALLOW_PLACEHOLDER_AI
+    settings.ALLOW_PLACEHOLDER_AI = True
+    yield
+    settings.ALLOW_PLACEHOLDER_AI = previous
+
+
 def test_srt_and_vtt_parsing_with_speakers():
     """Verifies parsing of SRT and WebVTT formats with speaker attribution."""
     sample_srt = """1

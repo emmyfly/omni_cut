@@ -13,6 +13,16 @@ from apps.worker.src.media.smart_recommender import SmartRecommender
 from apps.worker.src.media.silence_detector import SilenceDetector
 
 
+@pytest.fixture(autouse=True)
+def _placeholder_ai_enabled():
+    """These tests exercise the placeholder transcription/translation paths, which are off by default."""
+    from apps.api.src.core.config import settings
+    previous = settings.ALLOW_PLACEHOLDER_AI
+    settings.ALLOW_PLACEHOLDER_AI = True
+    yield
+    settings.ALLOW_PLACEHOLDER_AI = previous
+
+
 @pytest.fixture(scope="module")
 def scene_test_clip():
     """Generates a synthetic clip with two distinct scenes: 2s red + 2s blue."""

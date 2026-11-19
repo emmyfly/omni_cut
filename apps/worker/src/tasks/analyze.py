@@ -14,7 +14,7 @@ from apps.api.src.services.storage_service import get_storage_service
 from apps.worker.src.media.scene_detector import SceneDetector
 from apps.worker.src.media.silence_detector import SilenceDetector
 from apps.worker.src.media.offload import run_blocking
-from apps.worker.src.media.transcription_service import TranscriptionService
+from apps.worker.src.media.transcription_service import TranscriptionService, TranscriptionUnavailable
 from apps.worker.src.media.smart_recommender import SmartRecommender
 
 logger = logging.getLogger(__name__)
@@ -140,19 +140,25 @@ async def run_analysis_logic(
                 job.result_data = {**(job.result_data or {}), "stage": "Transcribing speech and identifying speakers"}
                 await session.commit()
 
-            transcript = TranscriptionService.transcribe_audio(
-                local_media_path,
-                language="en-NG",
-                enable_diarization=True
-            )
+            try:
+                transcript = TranscriptionService.transcribe_audio(
+                    local_media_path,
+                    language="en-NG",
+                    enable_diarization=True
+                )
+            except TranscriptionUnavailable:
+                # No speech recognition yet: carry on with the real analysis (scenes, silences) and say so.
+                logger.info(f"Speech transcription unavailable; analysing asset {asset_id} without a transcript")
+                transcript = None
 
-            # Save transcript artifact to storage
-            transcript_storage_key = f"projects/{asset.project_id or 'library'}/transcripts/transcript_{asset.id}.json"
-            transcript_local = os.path.join(temp_dir, f"transcript_{asset.id}.json")
-            with open(transcript_local, "w", encoding="utf-8") as f:
-                json.dump(transcript, f, indent=2)
-            await storage.save_local_file(transcript_storage_key, transcript_local, content_type="application/json")
-            asset.transcript_storage_key = transcript_storage_key
+            if transcript is not None:
+                # Save transcript artifact to storage
+                transcript_storage_key = f"projects/{asset.project_id or 'library'}/transcripts/transcript_{asset.id}.json"
+                transcript_local = os.path.join(temp_dir, f"transcript_{asset.id}.json")
+                with open(transcript_local, "w", encoding="utf-8") as f:
+                    json.dump(transcript, f, indent=2)
+                await storage.save_local_file(transcript_storage_key, transcript_local, content_type="application/json")
+                asset.transcript_storage_key = transcript_storage_key
 
             # Step 4: Smart Editing Recommendations (90%)
             if job:
@@ -164,7 +170,7 @@ async def run_analysis_logic(
                 duration=asset.duration_seconds or (scenes[-1]["end"] if scenes else 0.0),
                 silences=silences,
                 scenes=uploaded_scenes,
-                transcript=transcript
+                transcript=transcript or {}
             )
 
             # Step 5: Persist Analysis Results in Asset Metadata Cache (100%)
@@ -172,12 +178,13 @@ async def run_analysis_logic(
                 "analysis_completed": True,
                 "scenes": uploaded_scenes,
                 "silences": silences,
+                "transcript_available": transcript is not None,
                 "transcript_summary": {
                     "word_count": transcript.get("word_count", 0),
                     "speakers_count": len(transcript.get("speakers", [])),
                     "language": transcript.get("language", "en-NG"),
                     "full_text": transcript.get("full_text", "")[:300]
-                },
+                } if transcript is not None else None,
                 "recommendations": recommendations
             }
 

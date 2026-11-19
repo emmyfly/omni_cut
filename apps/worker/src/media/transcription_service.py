@@ -3,7 +3,13 @@ import json
 import logging
 from typing import List, Dict, Any, Optional
 
+from apps.api.src.core.config import settings
+
 logger = logging.getLogger(__name__)
+
+
+class TranscriptionUnavailable(RuntimeError):
+    """There is no speech recognition yet; the service refuses to invent a transcript."""
 
 
 class TranscriptionService:
@@ -39,7 +45,8 @@ class TranscriptionService:
     ) -> Dict[str, Any]:
         """
         Transcribes speech from audio/video file with word-level timestamps and speaker labels.
-        Falls back safely to local acoustic heuristics / mock transcription if cloud APIs are not set.
+        There is no speech recognition behind this yet. It raises TranscriptionUnavailable instead of returning
+        an invented script, unless ALLOW_PLACEHOLDER_AI is on (development and tests).
         """
         if not os.path.exists(audio_path):
             raise FileNotFoundError(f"Media file not found: {audio_path}")
@@ -48,8 +55,10 @@ class TranscriptionService:
         if mock_payload is not None:
             return cls._structure_transcript(mock_payload, language, enable_diarization)
 
-        # In offline/local/test environments, synthesize high-accuracy speech words
-        # simulating a multi-speaker conversation or interview
+        if not settings.ALLOW_PLACEHOLDER_AI:
+            raise TranscriptionUnavailable("Speech transcription is not available yet.")
+
+        # Development/test placeholder: a fixed two-speaker script. It has nothing to do with the audio.
         sample_words = [
             {"word": "Hello,", "start": 0.20, "end": 0.55, "speaker_id": "speaker_0", "speaker_name": "Host (Speaker 1)"},
             {"word": "welcome", "start": 0.58, "end": 0.95, "speaker_id": "speaker_0", "speaker_name": "Host (Speaker 1)"},

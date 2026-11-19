@@ -217,6 +217,10 @@ class Settings(BaseSettings):
     # Explicit opt-in for fake gateway responses (local development and tests only).
     # Never enable in a deployed environment: it makes every payment look successful.
     ALLOW_MOCK_PAYMENTS: bool = os.getenv("ALLOW_MOCK_PAYMENTS", "false").lower() == "true"
+    # Explicit opt-in for placeholder output where no real implementation exists yet: a fixed transcript, fixed
+    # caption text, fake translations and simulated silence cuts. Development and tests only: when on, users are
+    # shown invented content as if it were real.
+    ALLOW_PLACEHOLDER_AI: bool = os.getenv("ALLOW_PLACEHOLDER_AI", "false").lower() == "true"
 
     # --------------------------------------------------------------------------
     # 11. AI Video Studio & Sandbox Pilot Controls (AI-V6 Phase 4.1)
@@ -301,6 +305,12 @@ class Settings(BaseSettings):
                 if self.ALLOW_MOCK_PAYMENTS:
                     raise ValueError(
                         "CRITICAL SECURITY ERROR: ALLOW_MOCK_PAYMENTS must be false in production."
+                    )
+
+                # 4c. Placeholder AI output presents invented content as real
+                if self.ALLOW_PLACEHOLDER_AI:
+                    raise ValueError(
+                        "CRITICAL SECURITY ERROR: ALLOW_PLACEHOLDER_AI must be false in production."
                     )
 
                 # 5. CORS origins validation (no wildcard allowed in production)

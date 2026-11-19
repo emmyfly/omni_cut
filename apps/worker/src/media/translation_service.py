@@ -2,8 +2,13 @@ import uuid
 import logging
 from typing import List, Dict, Any, Optional
 from packages.timeline_spec.src.timeline_schema import CaptionCue, Track, TrackType, TimelineData
+from apps.api.src.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+class TranslationUnavailable(ValueError):
+    """No real translator exists for this language yet; the service refuses to fake one."""
 
 
 class TranslationService:
@@ -118,6 +123,9 @@ class TranslationService:
         target_code = target_language.lower().strip()
         if target_code not in cls.SUPPORTED_LANGUAGES:
             raise ValueError(f"Target language '{target_language}' is not supported")
+        if target_code != "en" and not settings.ALLOW_PLACEHOLDER_AI:
+            # The only "translation" here is a one-word dictionary plus a fake prefix on English text.
+            raise TranslationUnavailable(f"Translation into {cls.SUPPORTED_LANGUAGES[target_code]} is not available yet.")
 
         # Find source caption track
         if source_track_id:
