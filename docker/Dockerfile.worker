@@ -20,13 +20,15 @@ RUN groupadd -g 1001 omnicut && \
 
 WORKDIR /app
 
-# Copy dependency specifications
+# Copy dependency specifications and the exact tested versions (constraints.txt)
 COPY apps/worker/requirements.txt /app/apps/worker/requirements.txt
 COPY apps/api/requirements.txt /app/apps/api/requirements.txt
+COPY constraints.txt /app/constraints.txt
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r /app/apps/worker/requirements.txt && \
-    pip install --no-cache-dir -r /app/apps/api/requirements.txt
+RUN pip install --no-cache-dir -c /app/constraints.txt \
+        -r /app/apps/api/requirements.txt \
+        -r /app/apps/worker/requirements.txt
 
 # Copy application source and timeline schemas
 COPY apps/ /app/apps/
