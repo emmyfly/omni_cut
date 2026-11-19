@@ -1,4 +1,5 @@
 import os
+import re
 import json
 from decimal import Decimal
 from typing import List, Optional, Any, Union
@@ -110,7 +111,13 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "https://omni-cut.vercel.app",
         "https://omnicut.vercel.app",
+        "https://omnicut-staging.vercel.app",
+        "https://omnicut-staging-web.vercel.app",
     ]
+    # Optional regex for extra origins such as Vercel preview deployments. Must be scoped to
+    # your own team/project (e.g. r"^https://omnicut-[a-z0-9-]+-myteam\.vercel\.app$"); a bare
+    # "*.vercel.app" pattern lets anyone host a page that calls this API.
+    CORS_ORIGIN_REGEX: Optional[str] = os.getenv("CORS_ORIGIN_REGEX") or None
     CORS_ALLOW_CREDENTIALS: bool = True
 
     @field_validator("CORS_ORIGINS", mode="before")
@@ -123,7 +130,6 @@ class Settings(BaseSettings):
                     "http://localhost:3000",
                     "http://127.0.0.1:3000",
                     "http://localhost:5173",
-                    "*"
                 ]
             if v.startswith("[") and v.endswith("]"):
                 try:
@@ -270,6 +276,18 @@ class Settings(BaseSettings):
                     raise ValueError(
                         "CRITICAL SECURITY ERROR: Wildcard '*' CORS origin is not permitted in production."
                     )
+                if self.CORS_ORIGIN_REGEX:
+                    # A regex that accepts an arbitrary third-party subdomain is a wildcard in disguise.
+                    probe = "https://cors-probe-not-ours.vercel.app"
+                    try:
+                        too_broad = re.match(self.CORS_ORIGIN_REGEX, probe) is not None
+                    except re.error as ex:
+                        raise ValueError(f"CRITICAL CONFIGURATION ERROR: Invalid CORS_ORIGIN_REGEX: {ex}")
+                    if too_broad:
+                        raise ValueError(
+                            "CRITICAL SECURITY ERROR: CORS_ORIGIN_REGEX matches arbitrary third-party "
+                            "origins. Scope it to your own team/project domains."
+                        )
 
     @model_validator(mode="after")
     def validate_ai_video_and_sandbox_settings(self) -> "Settings":
