@@ -1,5 +1,6 @@
 "use client";
 
+import { useMediaToken } from "../../../lib/useMediaToken";
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -58,6 +59,7 @@ import {
   apiUpdateCanvas,
   EditPlanResponse,
   getAssetMediaUrl,
+  withMediaToken,
   isImageAsset
 } from "../../../lib/api";
 import { Asset, Clip, Track } from "../../../types/timeline";
@@ -70,6 +72,7 @@ function formatTimecode(seconds: number): string {
 }
 
 export default function VideoEditorPage() {
+  useMediaToken(); // keeps media URLs authenticated and re-renders when the token refreshes
   const params = useParams();
   const projectId = params.projectId as string;
 
@@ -767,7 +770,7 @@ export default function VideoEditorPage() {
                         <div className="flex items-center gap-2">
                           <div className="h-8 w-8 rounded-lg bg-indigo-950/60 border border-indigo-500/30 flex items-center justify-center text-indigo-400 overflow-hidden">
                             {asset.thumbnail_url ? (
-                              <img src={asset.thumbnail_url} alt="" className="w-full h-full object-cover" />
+                              <img src={withMediaToken(asset.thumbnail_url)} alt="" className="w-full h-full object-cover" />
                             ) : (
                               <Film className="h-4 w-4" />
                             )}
@@ -845,7 +848,7 @@ export default function VideoEditorPage() {
                   <div className="p-3 bg-[#141724] border border-[#202538] rounded-xl flex items-center gap-3">
                     <div className="h-10 w-10 rounded-lg bg-indigo-950/60 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0 overflow-hidden">
                       {selectedClipAsset?.thumbnail_url ? (
-                        <img src={selectedClipAsset.thumbnail_url} alt="" className="w-full h-full object-cover" />
+                        <img src={withMediaToken(selectedClipAsset.thumbnail_url)} alt="" className="w-full h-full object-cover" />
                       ) : (
                         <Film className="h-5 w-5" />
                       )}

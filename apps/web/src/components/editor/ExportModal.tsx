@@ -2,6 +2,7 @@
 
 import React from "react";
 import { AlertCircle, CheckCircle2, Download } from "lucide-react";
+import { withMediaToken } from "../../lib/api";
 
 export interface ExportResult {
   download_url: string;
@@ -105,7 +106,7 @@ export function ExportModal({
                 Close
               </button>
               <a
-                href={exportResult.download_url}
+                href={withMediaToken(exportResult.download_url)}
                 download="omnicut_master.mp4"
                 className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold text-center shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-1.5"
               >

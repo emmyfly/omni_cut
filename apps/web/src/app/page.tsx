@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { UserMenu } from "../components/UserMenu";
 import { 
   Film, 
   Plus, 
@@ -274,6 +275,8 @@ export default function Dashboard() {
             <span>{t("nav_billing", "Billing & Usage")}</span>
           </Link>
           
+          <UserMenu />
+
           <button
             onClick={() => setShowModal(true)}
             className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-sm font-semibold shadow-lg shadow-emerald-600/25 transition-all hover:scale-[1.02] active:scale-[0.98]"

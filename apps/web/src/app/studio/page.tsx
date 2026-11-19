@@ -1,5 +1,6 @@
 "use client";
 
+import { useMediaToken } from "../../lib/useMediaToken";
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import Link from "next/link";
 import {
@@ -46,7 +47,8 @@ import {
   fetchProjects,
   fetchMediaLibrary,
   initAssetUpload,
-  uploadAssetDirectStream
+  uploadAssetDirectStream,
+  withMediaToken
 } from "../../lib/api";
 
 function generateUUID(): string {
@@ -84,6 +86,7 @@ function getStatusBadge(status: AIVideoStatus) {
 }
 
 export default function AIStudioPage() {
+  useMediaToken(); // keeps media URLs authenticated and re-renders when the token refreshes
   // Modes: text-to-video vs image-to-video
   const [mode, setMode] = useState<"text" | "image">("text");
 
@@ -1074,7 +1077,7 @@ export default function AIStudioPage() {
                     type="button"
                     onClick={() => {
                       setSelectedImageAssetId(asset.id);
-                      setSelectedImagePreview(asset.thumbnail_url || asset.proxy_url || null);
+                      setSelectedImagePreview(withMediaToken(asset.thumbnail_url || asset.proxy_url) || null);
                       setShowImageSelector(false);
                     }}
                     className={`p-2 rounded-xl border text-left space-y-1.5 transition-all ${
@@ -1086,7 +1089,7 @@ export default function AIStudioPage() {
                     <div className="h-24 rounded-lg bg-black flex items-center justify-center overflow-hidden">
                       {asset.thumbnail_url || asset.proxy_url ? (
                         <img
-                          src={asset.thumbnail_url || asset.proxy_url}
+                          src={withMediaToken(asset.thumbnail_url || asset.proxy_url)}
                           alt={asset.file_name}
                           className="h-full w-full object-cover"
                         />

@@ -1,5 +1,6 @@
 "use client";
 
+import { useMediaToken } from "../../lib/useMediaToken";
 import React, { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import {
@@ -24,6 +25,7 @@ import {
   fetchMediaLibrary,
   initAssetUpload,
   uploadAssetDirectStream,
+  withMediaToken,
   deleteAsset
 } from "../../lib/api";
 import { Asset } from "../../types/timeline";
@@ -44,6 +46,7 @@ function formatDuration(sec: number): string {
 }
 
 export default function MediaLibraryPage() {
+  useMediaToken(); // keeps media URLs authenticated and re-renders when the token refreshes
   const [assets, setAssets] = useState<Asset[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
@@ -280,7 +283,7 @@ export default function MediaLibraryPage() {
                   >
                     {asset.thumbnail_url ? (
                       <img
-                        src={asset.thumbnail_url}
+                        src={withMediaToken(asset.thumbnail_url)}
                         alt={asset.file_name}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
@@ -435,7 +438,7 @@ export default function MediaLibraryPage() {
                 </div>
               ) : (
                 <video
-                  src={`/api/v1/assets/${selectedAsset.id}/preview`}
+                  src={withMediaToken(`/api/v1/assets/${selectedAsset.id}/preview`)}
                   controls
                   autoPlay
                   className="w-full h-full object-contain"
