@@ -49,7 +49,7 @@ jobs:
           diff /tmp/locked.txt /tmp/installed.txt
 
       - name: Run tests
-        run: python -m pytest apps -q
+        run: python -m pytest apps benchmarks -q
 
   web:
     name: Web type check, build and tests

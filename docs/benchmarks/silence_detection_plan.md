@@ -1,6 +1,6 @@
 # Silence detection: benchmark plan
 
-**Status:** draft for sign-off. Nothing in the product changes until a method beats the baseline on real, labelled clips.
+**Status:** draft for sign-off. The scoring harness exists and is tested (section 10); it has only been run on synthetic clips. Nothing in the product changes until a method beats the baseline on real, labelled clips.
 
 ## 1. What we are actually trying to do
 
@@ -14,7 +14,12 @@ Any metric that treats "silent frames found" as the goal will reward the wrong b
 
 ## 2. What ships today
 
-`apps/worker/src/media/silence_detector.py` runs FFmpeg's `silencedetect` at one fixed absolute level (analyze task: -32 dB, 0.6 s; the remove-silence endpoint takes only the minimum duration from the user). Anything it calls silence depends on the recording level and the room's noise, not on the speech in that clip.
+`apps/worker/src/media/silence_detector.py` runs FFmpeg's `silencedetect` at one fixed absolute level. It has two callers:
+
+- the **analyze task**: -32 dB, 0.6 s, feeding the AI edit proposals (the path real users reach today);
+- **`POST /edits/remove-silence`**: threshold and duration come from the request (defaults -30 dB, 0.7 s, threshold allowed from -60 to -10). The editor page imports the client function but never calls it, so this endpoint is API-only for now.
+
+Either way, what counts as silence depends on the recording level and the room's noise, not on the speech in that clip. The harness scores **both** production configurations as baselines, calling the production code itself rather than a copy.
 
 ## 3. Premise check on synthetic audio (done)
 
@@ -77,7 +82,9 @@ Codecs and muxing stay with FFmpeg. "Own" means the decision layer, written in n
 | Recall as a function of noise floor | Shows robustness, not just a mean. |
 | Runtime (x real time) | Must not add noticeably to analysis. |
 
-**Gate to ship (proposed, to be agreed before seeing data):** no more word-clip events than the baseline on any noise class, and strictly more dead air removed on the classes where the baseline fails.
+**Gate to ship (proposed, to be agreed before seeing real data):** no more word-clip events than the baseline on any noise class, and strictly more dead air removed on the classes where the baseline fails.
+
+**Known flaw in that gate, found by running the harness on synthetic clips:** where the baseline cuts nothing (for example `noisy`), it clips zero words, so *any* method that removes dead air would "fail". Doing nothing is not a safe baseline. A better gate compares on the cost model (`c_clip * speech cut + c_air * air left`) or sets an absolute budget on word-clip events per minute (say 0.5; the number is yours to choose) plus a minimum share of dead air removed. I have not picked one; it needs your call before real results are seen.
 
 ## 7. Baselines (so we do not beat a strawman)
 
@@ -103,8 +110,29 @@ Codecs and muxing stay with FFmpeg. "Own" means the decision layer, written in n
 
 **Stop rule:** if no method beats the oracle fixed threshold on T2 by a clear margin, this is not the bottleneck. Record that and move to the next candidate (bandwidth-aware export, beat-snapped cuts) instead of polishing a result that does not hold.
 
-## 10. Decisions needed from you
+## 10. The harness (step B, built; real data pending)
+
+`python -m benchmarks.silence.harness --data benchmarks/silence/data` (or `--synthetic` for a self-check). Code: `benchmarks/silence/{metrics,labels,harness}.py`; tests in `benchmarks/silence/tests/` run in CI.
+
+- Scores four methods per clip: the production detector as the analyze task calls it, the production detector at the endpoint defaults, the oracle best-single-fixed-threshold (chosen by the cost model, so it flatters the baseline), and the adaptive prototype. The production baselines call the production code, not a copy.
+- Reports per clip and per noise class with bootstrap intervals over clips. A missing, empty or malformed label file stops the run with the file name, never a silent skip.
+- Runtime includes decoding for every method (an early version flattered the numpy method by leaving it out).
+- Tests were mutation-checked: five metric mutations and four harness mutations are caught. One mutation initially survived (clipping in `complement`), which exposed a missing test; it is now covered.
+
+**What the first synthetic run showed (12 clips, 6 classes, 2 per class; intervals this narrow mean little):**
+
+| | word clips/min | dead air removed |
+|---|---|---|
+| production (-32 dB, 0.6 s) | 0.47 | 60% |
+| production endpoint defaults (-30 dB, 0.7 s) | 2.35 | 62% |
+| oracle best fixed (-28 dB) | 2.83 | 79% |
+| adaptive prototype | 0.23 | 100% |
+
+Two things worth holding on to: the oracle fixed threshold removes more dead air than the shipped one but clips *more* words, so a tuned threshold is a trade, not an improvement; and the prototype is not free either (1.4 word clips/min in `noisy`, where the shipped setting removes nothing). Real clips decide whether either number survives.
+
+## 11. Decisions needed from you
 
 1. Is "remove dead air without clipping words" the real pain, or is something else about silence tools what annoys creators (pacing, music, multiple speakers)? This plan assumes the first.
 2. Can you provide T2 (or enough raw clips for me to propose a labelling list)?
 3. OK to use a reference VAD for benchmarking only?
+4. Which gate (section 6): a cost-model comparison, or an absolute word-clip budget plus a minimum share of dead air removed?
