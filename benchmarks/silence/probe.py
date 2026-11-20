@@ -14,8 +14,6 @@ from pathlib import Path
 import numpy as np
 
 SR = 16000
-OUT = Path(sys.argv[1])
-OUT.mkdir(parents=True, exist_ok=True)
 
 
 def dbfs_rms(x):
@@ -147,6 +145,8 @@ def score(detected, truth_speech, truth_gaps, total, min_dur=0.6):
 
 
 if __name__ == "__main__":
+    OUT = Path(sys.argv[1])
+    OUT.mkdir(parents=True, exist_ok=True)
     rows = []
     # (label, speech dBFS rms, noise dBFS rms)
     conditions = [
