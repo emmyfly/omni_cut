@@ -157,3 +157,6 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Real recordings and labels for benchmarks stay local (private; may be someone else's voice)
+benchmarks/**/data/
