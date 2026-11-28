@@ -1,0 +1,38 @@
+name: Keep-alive and uptime check
+
+# Free Supabase projects pause after about a week with no activity, which takes the API down
+# (it refuses to start without its database). This calls the readiness endpoint, which runs a
+# real query, every two days. If the API is still not ready after the retries, the run fails
+# and GitHub emails the repository owner, so it doubles as an outage alarm.
+#
+# Caveats: we do not know exactly which activity Supabase counts, so this may not be enough on
+# its own; and GitHub disables scheduled workflows after 60 days without commits to the repo.
+
+on:
+  schedule:
+    - cron: "17 6 */2 * *"   # 06:17 UTC every second day (off the hour to avoid the busiest slot)
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      READY_URL: https://omni-cut.onrender.com/health/ready
+    steps:
+      - name: Wait for the API to report ready
+        run: |
+          # Render's free tier sleeps too, so the first calls may only wake it.
+          for attempt in $(seq 1 8); do
+            code=$(curl -s -o body.txt -w "%{http_code}" -m 90 "$READY_URL" || echo "000")
+            echo "attempt $attempt: HTTP $code $(head -c 300 body.txt 2>/dev/null)"
+            if [ "$code" = "200" ]; then
+              exit 0
+            fi
+            sleep 60
+          done
+          echo "::error::API not ready after 8 attempts ($READY_URL). Check Render logs and whether Supabase is paused."
+          exit 1
