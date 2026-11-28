@@ -130,6 +130,7 @@ export default function VideoEditorPage() {
   const [exportResolution, setExportResolution] = useState<string>("1080p");
   const [exportFps, setExportFps] = useState<number>(30);
   const [exportDenoise, setExportDenoise] = useState<boolean>(false);
+  const [exportSizeMb, setExportSizeMb] = useState<number | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [renderProgress, setRenderProgress] = useState<number>(0);
   const [renderStage, setRenderStage] = useState<string>("");
@@ -427,6 +428,7 @@ export default function VideoEditorPage() {
         width,
         height,
         enable_denoise: exportDenoise,
+        target_size_mb: exportSizeMb ?? undefined,
       });
 
       setActiveJobId(jobResp.job_id);
@@ -1610,6 +1612,8 @@ export default function VideoEditorPage() {
         setExportFps={setExportFps}
         exportQuality={exportQuality}
         setExportQuality={setExportQuality}
+        exportSizeMb={exportSizeMb}
+        setExportSizeMb={setExportSizeMb}
         handleTriggerExport={handleTriggerExport}
         handleCancelRender={handleCancelRender}
       />

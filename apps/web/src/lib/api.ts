@@ -479,6 +479,8 @@ export interface SubmitRenderJobPayload {
   height?: number;
   aspect_ratio?: string;
   enable_denoise?: boolean;
+  /** Hard file-size limit; the API refuses sizes too small for the video (422 with the reason). */
+  target_size_mb?: number;
 }
 
 export interface SubmitRenderJobResponse {

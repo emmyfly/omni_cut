@@ -1,8 +1,9 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { AlertCircle, CheckCircle2, Download } from "lucide-react";
 import { withMediaToken } from "../../lib/api";
+import { parseSizeMb, SIZE_PRESETS_MB } from "../../lib/exportSize";
 
 export interface ExportResult {
   download_url: string;
@@ -28,6 +29,9 @@ interface ExportModalProps {
   setExportFps: React.Dispatch<React.SetStateAction<number>>;
   exportQuality: number;
   setExportQuality: React.Dispatch<React.SetStateAction<number>>;
+  /** Hard file-size limit in MB, or null for no limit (constant-quality export). */
+  exportSizeMb: number | null;
+  setExportSizeMb: React.Dispatch<React.SetStateAction<number | null>>;
   handleTriggerExport: () => void | Promise<void>;
   handleCancelRender: () => void | Promise<void>;
 }
@@ -49,9 +53,15 @@ export function ExportModal({
   setExportFps,
   exportQuality,
   setExportQuality,
+  exportSizeMb,
+  setExportSizeMb,
   handleTriggerExport,
   handleCancelRender,
 }: ExportModalProps) {
+  // Hooks must run on every render, so they come before the early return below.
+  const [customSize, setCustomSize] = useState("");
+  const isPreset = exportSizeMb !== null && (SIZE_PRESETS_MB as readonly number[]).includes(exportSizeMb);
+  const customInvalid = customSize.trim() !== "" && parseSizeMb(customSize) === null;
   if (!showExportModal) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
@@ -199,8 +209,8 @@ export function ExportModal({
               </div>
             </div>
 
-            {/* Quality / CRF */}
-            <div>
+            {/* Quality / CRF (ignored when a size limit is set: the encoder picks quality to fit) */}
+            <div className={exportSizeMb !== null ? "opacity-40 pointer-events-none" : ""} aria-disabled={exportSizeMb !== null}>
               <label className="text-xs font-semibold text-slate-300 block mb-1.5">
                 Encoding Quality (H.264)
               </label>
@@ -227,6 +237,60 @@ export function ExportModal({
               </div>
             </div>
 
+            {/* File size limit */}
+            <div>
+              <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                File size limit
+              </label>
+              <div className="grid grid-cols-4 gap-2">
+                {[null, ...SIZE_PRESETS_MB].map((mb) => (
+                  <button
+                    key={mb ?? "none"}
+                    type="button"
+                    onClick={() => {
+                      setExportSizeMb(mb);
+                      setCustomSize("");
+                    }}
+                    className={`p-2 rounded-xl border text-left transition-all ${
+                      exportSizeMb === mb && (mb === null || isPreset)
+                        ? "bg-indigo-600/20 border-indigo-500 text-white"
+                        : "bg-[#141724] border-slate-800 text-slate-400 hover:border-slate-700"
+                    }`}
+                  >
+                    <p className="font-bold text-xs">{mb === null ? "No limit" : `${mb} MB`}</p>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Custom size in MB"
+                  value={customSize}
+                  onChange={(e) => {
+                    setCustomSize(e.target.value);
+                    const mb = parseSizeMb(e.target.value);
+                    if (mb !== null) setExportSizeMb(mb);
+                    else if (e.target.value.trim() === "") setExportSizeMb(null);
+                  }}
+                  aria-invalid={customInvalid}
+                  className={`flex-1 bg-[#141724] border rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 ${
+                    customInvalid ? "border-red-500" : "border-slate-800"
+                  }`}
+                />
+              </div>
+              {customInvalid && (
+                <p className="text-[10px] text-red-400 mt-1">Enter a size in MB, for example 12 or 12.5.</p>
+              )}
+              {exportSizeMb !== null && !customInvalid && (
+                <p className="text-[10px] text-slate-400 mt-1.5">
+                  The video will be at most {exportSizeMb} MB. Quality is chosen automatically to fit, and
+                  exporting takes about twice as long. If the size is too small for this video, you will be
+                  told before rendering starts.
+                </p>
+              )}
+            </div>
+
             <div className="flex gap-2 pt-2">
               <button
                 onClick={() => setShowExportModal(false)}
@@ -236,7 +300,8 @@ export function ExportModal({
               </button>
               <button
                 onClick={handleTriggerExport}
-                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-bold shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-1.5"
+                disabled={customInvalid}
+                className="disabled:opacity-40 disabled:cursor-not-allowed flex-1 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-bold shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-1.5"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>Start Rendering</span>
