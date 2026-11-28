@@ -101,3 +101,56 @@ async def test_unauthorized_export_access_blocked():
         # Querying non-existent or foreign export ID returns 404
         res = await client.get("/api/v1/edits/exports/non_existent_export_id")
         assert res.status_code == 404
+
+
+async def _set_timeline_duration(project_id: str, seconds: float) -> None:
+    from sqlalchemy import select
+    from apps.api.src.db.session import get_db
+    from apps.api.src.db.models.timeline import Timeline
+    gen = app.dependency_overrides[get_db]()
+    session = await gen.__anext__()
+    try:
+        tl = (await session.execute(select(Timeline).where(Timeline.project_id == project_id))).scalars().first()
+        tl.duration_seconds = seconds
+        await session.commit()
+    finally:
+        await session.close()
+        await gen.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_target_size_is_passed_to_the_worker():
+    transport = ASGITransport(app=app)
+    with patch("apps.api.src.api.v1.edits.render_timeline_task.delay") as mock_delay:
+        mock_delay.return_value = MagicMock(id="t")
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            project_id = (await client.post("/api/v1/projects", json={"title": "Sized", "aspect_ratio": "16:9"})).json()["id"]
+            await _set_timeline_duration(project_id, 60.0)
+            res = await client.post("/api/v1/edits/render-jobs", json={"project_id": project_id, "target_size_mb": 8.0})
+            assert res.status_code == 200, res.text
+            assert mock_delay.call_args.kwargs["export_settings"]["target_size_mb"] == 8.0
+
+
+@pytest.mark.asyncio
+async def test_an_impossible_target_size_is_refused_before_any_work_starts():
+    transport = ASGITransport(app=app)
+    with patch("apps.api.src.api.v1.edits.render_timeline_task.delay") as mock_delay:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            project_id = (await client.post("/api/v1/projects", json={"title": "Too small", "aspect_ratio": "16:9"})).json()["id"]
+            await _set_timeline_duration(project_id, 600.0)
+            res = await client.post("/api/v1/edits/render-jobs", json={"project_id": project_id, "target_size_mb": 0.2})
+            assert res.status_code == 422, res.text
+            assert "smallest size" in res.json()["detail"]
+            assert not mock_delay.called
+
+
+@pytest.mark.asyncio
+async def test_without_a_target_size_nothing_changes():
+    transport = ASGITransport(app=app)
+    with patch("apps.api.src.api.v1.edits.render_timeline_task.delay") as mock_delay:
+        mock_delay.return_value = MagicMock(id="t")
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            project_id = (await client.post("/api/v1/projects", json={"title": "Plain", "aspect_ratio": "16:9"})).json()["id"]
+            res = await client.post("/api/v1/edits/render-jobs", json={"project_id": project_id})
+            assert res.status_code == 200
+            assert mock_delay.call_args.kwargs["export_settings"].get("target_size_mb") is None

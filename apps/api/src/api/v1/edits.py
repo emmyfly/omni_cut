@@ -381,6 +381,15 @@ async def submit_render_job(
     timeline_record = (await db.execute(t_stmt)).scalar_one_or_none()
     if not timeline_record:
         raise HTTPException(status_code=404, detail="Timeline not found")
+    if payload.target_size_mb:
+        # Refuse a size that cannot work now, instead of rendering for minutes and failing later.
+        from apps.worker.src.media.size_budget import plan_size_budget, SizeBudgetError
+        audio_kbps = int("".join(ch for ch in (payload.audio_bitrate or "128k") if ch.isdigit()) or 128)
+        try:
+            plan_size_budget(int(payload.target_size_mb * 1_000_000),
+                             max(float(timeline_record.duration_seconds or 0), 0.1), audio_kbps)
+        except SizeBudgetError as e:
+            raise HTTPException(status_code=422, detail=str(e))
 
     # Dimensions based on aspect ratio preset
     width = payload.width
@@ -459,7 +468,8 @@ async def submit_render_job(
         "width": width,
         "height": height,
         "enable_denoise": payload.enable_denoise,
-        "selected_caption_track_id": payload.selected_caption_track_id
+        "selected_caption_track_id": payload.selected_caption_track_id,
+        "target_size_mb": payload.target_size_mb,
     }
 
     # Dispatch to Celery worker with graceful BackgroundTasks fallback

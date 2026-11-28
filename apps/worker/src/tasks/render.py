@@ -192,6 +192,8 @@ async def run_render_logic(
                     target_height=int(export_settings["height"]) if export_settings.get("height") else None,
                     enable_denoise=bool(export_settings.get("enable_denoise", False)),
                     selected_caption_track_id=export_settings.get("selected_caption_track_id"),
+                    target_size_bytes=(int(float(export_settings["target_size_mb"]) * 1_000_000)
+                                       if export_settings.get("target_size_mb") else None),
                     progress_callback=on_progress,
                     is_cancelled=cancel_event.is_set,
                 )

@@ -235,3 +235,25 @@ async def test_a_job_without_a_recorded_export_still_cancels_the_projects_unfini
         await c.post(f"/api/v1/edits/render-jobs/{job_id}/cancel", headers=headers)
     async with TestingSessionLocal() as s:
         assert (await s.execute(select(Export.status).where(Export.id == export_id))).scalar_one() == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settings_in, expected_bytes", [({"target_size_mb": 8.0}, 8_000_000), ({}, None)])
+async def test_the_worker_passes_the_target_size_to_the_engine(monkeypatch, settings_in, expected_bytes):
+    from conftest import TestingSessionLocal
+    monkeypatch.setattr(render_module, "CANCEL_POLL_SECONDS", 0.1)
+    monkeypatch.setattr(render_module, "get_storage_service", lambda: SlowStorage())
+    seen = {}
+
+    def quick_render(*, timeline, asset_file_map, output_file_path, target_size_bytes=None, **kwargs):
+        seen["target_size_bytes"] = target_size_bytes
+        open(output_file_path, "wb").write(b"\x00" * 64)
+        return {"width": 640, "height": 360, "duration": 1.0}
+    monkeypatch.setattr(render_module.FFmpegRenderEngine, "render_timeline", staticmethod(quick_render))
+
+    async with TestingSessionLocal() as session:
+        project, timeline, job, export = await _seed(session)
+        await render_module.run_render_logic(
+            project_id=project.id, timeline_id=timeline.id, export_id=export.id, job_id=job.id,
+            export_settings=settings_in, session=session)
+    assert seen["target_size_bytes"] == expected_bytes

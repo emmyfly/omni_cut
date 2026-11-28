@@ -15,6 +15,8 @@ class SubmitRenderJobRequest(BaseModel):
     aspect_ratio: Optional[str] = None  # "16:9", "9:16", "1:1", "4:5"
     enable_denoise: Optional[bool] = False
     selected_caption_track_id: Optional[str] = None
+    # Optional hard size limit (MB). When set, the export is encoded to fit it or fails with a reason.
+    target_size_mb: Optional[float] = Field(None, gt=0, le=4000)
 
 
 class SubmitRenderJobResponse(BaseModel):
