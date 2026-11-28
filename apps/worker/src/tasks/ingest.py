@@ -6,6 +6,7 @@ from sqlalchemy import select
 from apps.worker.src.celery_app import celery_app
 from apps.worker.src.media.ffmpeg_builder import FFmpegEngine, FFmpegError
 from apps.worker.src.media.offload import run_blocking
+from apps.worker.src.media.playback import browser_can_play_directly
 from apps.api.src.db.session import AsyncSessionLocal
 from apps.api.src.db.models.asset import Asset
 from apps.api.src.db.models.job import Job
@@ -76,16 +77,20 @@ async def run_ingestion_logic(asset_id: str, job_id: str, session=None):
             waveform_storage_key = None
 
             if not is_image:
-                # Step 3: Generate 720p proxy video
+                # Step 3: Generate a 720p proxy, unless the original already plays well in a browser
+                # (then the editor streams the original; see media/playback.py for why)
                 proxy_filename = f"{asset.id}_proxy.mp4"
                 local_proxy_path = os.path.join(temp_dir, proxy_filename)
-                try:
-                    logger.info(f"Generating 720p proxy for asset {asset_id}")
-                    await run_blocking(FFmpegEngine.generate_proxy, raw_input_path, local_proxy_path, target_height=720)
-                    proxy_storage_key = f"projects/{asset.project_id or 'library'}/proxies/{proxy_filename}"
-                    await storage.save_local_file(proxy_storage_key, local_proxy_path, content_type="video/mp4")
-                except Exception as proxy_err:
-                    logger.warning(f"Proxy generation skipped: {proxy_err}")
+                if browser_can_play_directly(probe_info):
+                    logger.info(f"Asset {asset_id} plays as-is in browsers; skipping proxy")
+                else:
+                    try:
+                        logger.info(f"Generating 720p proxy for asset {asset_id}")
+                        await run_blocking(FFmpegEngine.generate_proxy, raw_input_path, local_proxy_path, target_height=720)
+                        proxy_storage_key = f"projects/{asset.project_id or 'library'}/proxies/{proxy_filename}"
+                        await storage.save_local_file(proxy_storage_key, local_proxy_path, content_type="video/mp4")
+                    except Exception as proxy_err:
+                        logger.warning(f"Proxy generation skipped: {proxy_err}")
 
                 if job:
                     job.progress_percentage = 70
