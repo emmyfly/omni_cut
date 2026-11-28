@@ -9,15 +9,16 @@ from apps.api.src.db.base import Base
 logger = logging.getLogger(__name__)
 
 
-def create_engine_and_session(db_url: str = None):
-    url = db_url or os.getenv("DATABASE_URL", settings.DATABASE_URL)
-
+def normalize_db_url(url: str) -> str:
     # Automatically normalize managed hosting PostgreSQL URLs (e.g. Railway, Render, Supabase)
     if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql+asyncpg://", 1)
-    elif url.startswith("postgresql://"):
-        url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    
+        return url.replace("postgres://", "postgresql+asyncpg://", 1)
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    return url
+
+
+def build_engine_kwargs(url: str) -> Dict[str, Any]:
     engine_kwargs: Dict[str, Any] = {
         "echo": settings.DEBUG,
         "future": True,
@@ -38,6 +39,15 @@ def create_engine_and_session(db_url: str = None):
     elif "sqlite" in url.lower():
         # SQLite pre-ping connection liveness check
         engine_kwargs["pool_pre_ping"] = settings.DB_POOL_PRE_PING
+    if "asyncpg" in url.lower():
+        # Fail in seconds when the database is asleep or unreachable, instead of asyncpg's 60 s default.
+        engine_kwargs["connect_args"] = {"timeout": settings.DB_CONNECT_TIMEOUT}
+    return engine_kwargs
+
+
+def create_engine_and_session(db_url: str = None):
+    url = normalize_db_url(db_url or os.getenv("DATABASE_URL", settings.DATABASE_URL))
+    engine_kwargs = build_engine_kwargs(url)
 
     engine = create_async_engine(url, **engine_kwargs)
     session_factory = async_sessionmaker(
