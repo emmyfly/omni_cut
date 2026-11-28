@@ -11,6 +11,7 @@ from apps.worker.src.media.ffmpeg_builder import FFmpegError, FFmpegEngine
 from apps.worker.src.media.errors import FFmpegTimeout, ProcessCancelled
 from apps.worker.src.media.process_runner import stream_process
 from apps.worker.src.media.caption_exporter import CaptionExporter
+from apps.worker.src.media.size_budget import plan_size_budget, SizeBudgetError, MIN_VIDEO_KBPS
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +136,7 @@ class FFmpegRenderEngine:
         target_height: Optional[int] = None,
         enable_denoise: bool = False,
         selected_caption_track_id: Optional[str] = None,
+        target_size_bytes: Optional[int] = None,
         progress_callback: Optional[Callable[[int, str], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None
     ) -> Dict[str, Any]:
@@ -387,8 +389,8 @@ class FFmpegRenderEngine:
 
         filter_graph_str = ";\n".join(filter_complex_parts)
 
-        # Build FFmpeg command
-        cmd = [
+        # Build FFmpeg command. Everything up to the encoder settings is shared by every pass.
+        base_cmd = [
             "ffmpeg", "-y",
             *input_args,
             "-filter_complex", filter_graph_str,
@@ -397,41 +399,33 @@ class FFmpegRenderEngine:
             "-t", f"{total_duration:.3f}",
             "-c:v", "libx264",
             "-preset", target_preset,
-            "-crf", str(target_crf),
             "-threads", str(min(4, os.cpu_count() or 4)),
             "-r", str(fps),
             "-c:a", "aac",
-            "-b:a", target_audio_bitrate,
-            "-movflags", "+faststart",
-            output_file_path
         ]
-
-        logger.info(f"Executing master render pipeline: {' '.join(cmd)}")
-
-        if progress_callback:
-            progress_callback(15, "Starting video encoding")
-
-        # Execute with progress tracking & cancellation support
-        time_regex = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
-        last_progress_pct = 15
-
-        def on_line(line: str) -> None:
-            nonlocal last_progress_pct
-            match = time_regex.search(line)
-            if match and total_duration > 0:
-                hours, mins, secs = match.groups()
-                current_sec = int(hours) * 3600 + int(mins) * 60 + float(secs)
-                pct = min(95, 15 + int((current_sec / total_duration) * 80))
-                if pct > last_progress_pct:
-                    last_progress_pct = pct
-                    if progress_callback:
-                        progress_callback(pct, f"Encoding video ({pct}%)")
 
         # Hard bound based on duration. stream_process enforces it, and checks for cancellation, even if
         # FFmpeg stops printing (a stalled encode used to block here forever).
         max_render_timeout = max(180.0, total_duration * 10.0)
+        time_regex = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
 
-        try:
+        def run_encode(cmd: List[str], lo: int, hi: int, label: str) -> None:
+            """Run one FFmpeg pass, mapping its progress onto [lo, hi] percent."""
+            logger.info(f"Executing render pass ({label}): {' '.join(cmd)}")
+            last = lo
+
+            def on_line(line: str) -> None:
+                nonlocal last
+                match = time_regex.search(line)
+                if match and total_duration > 0:
+                    hours, mins, secs = match.groups()
+                    current_sec = int(hours) * 3600 + int(mins) * 60 + float(secs)
+                    pct = min(hi, lo + int((current_sec / total_duration) * (hi - lo)))
+                    if pct > last:
+                        last = pct
+                        if progress_callback:
+                            progress_callback(pct, f"{label} ({pct}%)")
+
             try:
                 returncode, tail = stream_process(
                     cmd,
@@ -443,12 +437,22 @@ class FFmpegRenderEngine:
                 raise RenderingCancelledException("Rendering job cancelled during encoding.")
             except FFmpegTimeout:
                 raise FFmpegTimeout(f"Rendering process timed out after {max_render_timeout:.1f} seconds")
-
             if returncode != 0:
                 full_err = "".join(tail[-20:])
                 logger.error(f"FFmpeg failed with exit code {returncode}:\n{full_err}")
                 raise FFmpegError(f"FFmpeg process exited with non-zero code {returncode}: {full_err}")
 
+        if progress_callback:
+            progress_callback(15, "Starting video encoding")
+
+        try:
+            if not target_size_bytes:
+                # Default export: constant quality, size is whatever the content needs (unchanged behaviour).
+                run_encode(base_cmd + ["-crf", str(target_crf), "-b:a", target_audio_bitrate,
+                                       "-movflags", "+faststart", output_file_path], 15, 95, "Encoding video")
+            else:
+                cls._encode_to_size(run_encode, base_cmd, output_file_path, int(target_size_bytes),
+                                    total_duration, target_audio_bitrate)
         finally:
             if srt_file_path and os.path.exists(srt_file_path):
                 try:
@@ -465,3 +469,46 @@ class FFmpegRenderEngine:
             progress_callback(100, "Rendering complete")
 
         return FFmpegEngine.inspect(output_file_path)
+
+    # Attempts after the first 2-pass encode if the file still comes out too big.
+    SIZE_RETRIES = 2
+
+    @staticmethod
+    def _encode_to_size(run_encode, base_cmd: List[str], output_file_path: str, target_bytes: int,
+                        duration: float, requested_audio: str) -> None:
+        """x264 2-pass at a bitrate planned from the size; re-encode smaller if it overshoots.
+
+        Never returns with a file bigger than target_bytes: it raises SizeBudgetError (and removes the
+        file) instead, so the user is told rather than handed an export that breaks their limit.
+        """
+        audio_kbps = int(re.sub(r"[^0-9]", "", requested_audio) or 128)
+        plan = plan_size_budget(target_bytes, duration, audio_kbps)   # raises if impossible
+        video_kbps = plan.video_kbps
+        out_dir = os.path.dirname(output_file_path) or "."
+        with tempfile.TemporaryDirectory(dir=out_dir, prefix=".twopass_") as pass_dir:
+            log = os.path.join(pass_dir, "x264")
+            audio_args = ["-b:a", f"{plan.audio_kbps}k"]
+            for attempt in range(1 + FFmpegRenderEngine.SIZE_RETRIES):
+                rate = ["-b:v", f"{video_kbps}k", "-passlogfile", log]
+                run_encode(base_cmd + rate + ["-pass", "1", *audio_args, "-f", "null", os.devnull],
+                           15, 50, "Analysing video for the size limit")
+                run_encode(base_cmd + rate + ["-pass", "2", *audio_args, "-movflags", "+faststart",
+                                              output_file_path], 50, 95, "Encoding video to fit the size")
+                size = os.path.getsize(output_file_path)
+                if size <= target_bytes:
+                    logger.info(f"Sized export: {size} bytes <= {target_bytes} at {video_kbps} kbps "
+                                f"(attempt {attempt + 1})")
+                    return
+                logger.warning(f"Sized export overshot: {size} > {target_bytes} bytes at {video_kbps} kbps; "
+                               "retrying smaller")
+                # Only the video part shrinks when the video bitrate drops; audio and container stay. Scale by
+                # the video bytes this attempt really produced, which also absorbs x264's own overshoot.
+                audio_bytes = plan.audio_kbps * 1000 / 8 * duration
+                video_kbps = int(video_kbps * max(target_bytes * 0.98 - audio_bytes, 0) / max(size - audio_bytes, 1))
+                if video_kbps < MIN_VIDEO_KBPS:
+                    break
+        if os.path.exists(output_file_path):
+            os.remove(output_file_path)
+        raise SizeBudgetError(
+            f"Could not fit the export into {target_bytes / 1_000_000:.2f} MB. Try a larger size."
+        )
