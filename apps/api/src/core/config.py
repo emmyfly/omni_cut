@@ -184,6 +184,8 @@ class Settings(BaseSettings):
     MAX_UPLOAD_SIZE_BYTES: int = int(os.getenv("MAX_UPLOAD_SIZE_BYTES", str(2 * 1024 * 1024 * 1024)))  # 2 GB limit default
     ALLOWED_VIDEO_EXTENSIONS: List[str] = [
         ".mp4", ".mov", ".webm", ".mkv",
+        # common on Android phones and messaging apps (WhatsApp saves .3gp)
+        ".3gp", ".3g2", ".m4v", ".avi",
         ".jpg", ".jpeg", ".png", ".webp", ".gif"
     ]
     ALLOWED_VIDEO_MIME_TYPES: List[str] = [
