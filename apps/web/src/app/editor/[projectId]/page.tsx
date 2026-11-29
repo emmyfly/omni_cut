@@ -1,7 +1,7 @@
 "use client";
 
 import { useMediaToken } from "../../../lib/useMediaToken";
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -34,6 +34,8 @@ import {
 
 import { UploadModal } from "../../../components/editor/UploadModal";
 import { ExportModal } from "../../../components/editor/ExportModal";
+import { planDeviceExport, type PlanAsset } from "../../../lib/deviceExport/plan";
+import { deviceExportAvailable, exportOnDevice, DeviceExportUnsupported } from "../../../lib/deviceExport/exporter";
 import { useTimelineStore } from "../../../stores/useTimelineStore";
 import { 
   fetchProject, 
@@ -135,6 +137,13 @@ export default function VideoEditorPage() {
   const [renderProgress, setRenderProgress] = useState<number>(0);
   const [renderStage, setRenderStage] = useState<string>("");
   const [renderError, setRenderError] = useState<string | null>(null);
+  // Device export: opt-in for now; the server stays the default until it is proven on real phones
+  const [exportWhere, setExportWhere] = useState<"server" | "device">("server");
+  const [deviceCanExport, setDeviceCanExport] = useState(false);
+  const deviceAbortRef = useRef<AbortController | null>(null);
+  const deviceResultUrlRef = useRef<string | null>(null);
+  // Files uploaded from this device in this session: exporting them needs no download
+  const uploadedFilesRef = useRef<Map<string, File>>(new Map());
   const [exportResult, setExportResult] = useState<{
     download_url: string;
     file_size_mb: number;
@@ -376,6 +385,7 @@ export default function VideoEditorPage() {
 
       setUploadProgress(100);
       setUploadStatusText("Asset ready!");
+      uploadedFilesRef.current.set(completeAsset.id, file);
       setAssets([completeAsset, ...assets]);
 
       // Automatically add to timeline
@@ -396,28 +406,103 @@ export default function VideoEditorPage() {
     }
   };
 
-  // Trigger Master Export Render via Background Job
+  // Output size for the chosen aspect ratio and resolution
+  const exportDims = useMemo(() => {
+    const hd = exportResolution !== "720p";
+    if (exportAspectRatio === "9:16") return { width: hd ? 1080 : 720, height: hd ? 1920 : 1280 };
+    if (exportAspectRatio === "1:1") return { width: hd ? 1080 : 720, height: hd ? 1080 : 720 };
+    return { width: hd ? 1920 : 1280, height: hd ? 1080 : 720 };
+  }, [exportAspectRatio, exportResolution]);
+
+  useEffect(() => { setDeviceCanExport(deviceExportAvailable()); }, []);
+
+  const planAssets = useMemo(() => {
+    const map: Record<string, PlanAsset> = {};
+    for (const a of assets) map[a.id] = a as PlanAsset;
+    return map;
+  }, [assets]);
+
+  const devicePlan = useMemo(() => {
+    if (!timeline) return { ok: false as const, reason: "The timeline is still loading." };
+    return planDeviceExport(timeline, planAssets, {
+      width: exportDims.width, height: exportDims.height,
+      sizeLimitMb: exportSizeMb, denoise: exportDenoise, fps: exportFps,
+    });
+  }, [timeline, planAssets, exportDims, exportSizeMb, exportDenoise, exportFps]);
+
+  const deviceBlockedReason = !deviceCanExport
+    ? "this browser cannot encode video by itself."
+    : devicePlan.ok ? null : devicePlan.reason.charAt(0).toLowerCase() + devicePlan.reason.slice(1);
+
+  // If the edit stops qualifying, fall back to the server choice
+  useEffect(() => {
+    if (deviceBlockedReason !== null && exportWhere === "device") setExportWhere("server");
+  }, [deviceBlockedReason, exportWhere]);
+
   const handleTriggerExport = async () => {
     setShowExportModal(true);
     setIsExporting(true);
     setRenderError(null);
     setExportResult(null);
+    if (deviceResultUrlRef.current) { URL.revokeObjectURL(deviceResultUrlRef.current); deviceResultUrlRef.current = null; }
+    if (exportWhere === "device" && deviceCanExport && devicePlan.ok) {
+      await runDeviceExport(devicePlan);
+    } else {
+      await submitServerExport();
+    }
+  };
+
+  // Export on this device; anything it cannot do, or any failure, hands over to the server
+  const runDeviceExport = async (plan: Extract<typeof devicePlan, { ok: true }>) => {
+    const controller = new AbortController();
+    deviceAbortRef.current = controller;
+    setRenderProgress(0);
+    setRenderStage("Preparing the export on this device...");
+    try {
+      const media: Record<string, string | Blob> = {};
+      for (const seg of plan.segments) {
+        const local = uploadedFilesRef.current.get(seg.assetId);
+        const asset = assets.find((a) => a.id === seg.assetId);
+        media[seg.assetId] = local ?? (asset ? getAssetMediaUrl(asset) : "");
+      }
+      const result = await exportOnDevice(plan, media, planAssets, {
+        signal: controller.signal,
+        onProgress: (f, stage) => { setRenderProgress(Math.round(f * 100)); setRenderStage(stage); },
+      });
+      const url = URL.createObjectURL(result.blob);
+      deviceResultUrlRef.current = url;
+      setIsExporting(false);
+      setExportResult({
+        download_url: url,
+        file_size_mb: Math.round((result.bytes / 1e6) * 10) / 10,
+        duration_seconds: result.durationSeconds,
+        width: result.width,
+        height: result.height,
+      });
+      setToastMessage(`Exported on this device in ${Math.round(result.seconds)} s`);
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        setIsExporting(false);
+        setRenderStage("Export cancelled");
+        setToastMessage("Export cancelled");
+        return;
+      }
+      console.error("Device export failed:", err);
+      const why = err instanceof DeviceExportUnsupported ? err.message : "the export on this device did not finish.";
+      setToastMessage(`Exporting on the server instead: ${why}`);
+      await submitServerExport();
+    } finally {
+      deviceAbortRef.current = null;
+    }
+  };
+
+  // Trigger Master Export Render via Background Job
+  const submitServerExport = async () => {
     setRenderProgress(5);
     setRenderStage("Submitting background render job...");
 
     try {
-      let width = 1920;
-      let height = 1080;
-      if (exportAspectRatio === "9:16") {
-        width = exportResolution === "720p" ? 720 : 1080;
-        height = exportResolution === "720p" ? 1280 : 1920;
-      } else if (exportAspectRatio === "1:1") {
-        width = exportResolution === "720p" ? 720 : 1080;
-        height = exportResolution === "720p" ? 720 : 1080;
-      } else {
-        width = exportResolution === "720p" ? 1280 : 1920;
-        height = exportResolution === "720p" ? 720 : 1080;
-      }
+      const { width, height } = exportDims;
 
       const jobResp = await submitRenderJob({
         project_id: projectId,
@@ -478,6 +563,7 @@ export default function VideoEditorPage() {
   };
 
   const handleCancelRender = async () => {
+    if (deviceAbortRef.current) { deviceAbortRef.current.abort(); return; }
     if (!activeJobId) return;
     try {
       await cancelRenderJob(activeJobId);
@@ -1617,6 +1703,9 @@ export default function VideoEditorPage() {
         setExportSizeMb={setExportSizeMb}
         handleTriggerExport={handleTriggerExport}
         handleCancelRender={handleCancelRender}
+        exportWhere={exportWhere}
+        setExportWhere={setExportWhere}
+        deviceBlockedReason={deviceBlockedReason}
       />
 
       {/* Toast Feedback Notification */}

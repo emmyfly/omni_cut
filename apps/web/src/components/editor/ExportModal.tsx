@@ -34,6 +34,11 @@ interface ExportModalProps {
   setExportSizeMb: React.Dispatch<React.SetStateAction<number | null>>;
   handleTriggerExport: () => void | Promise<void>;
   handleCancelRender: () => void | Promise<void>;
+  /** Where the export runs: OmniCut's server, or this device's own video encoder. */
+  exportWhere: "server" | "device";
+  setExportWhere: (where: "server" | "device") => void;
+  /** Why this edit cannot be exported on this device, or null when it can. */
+  deviceBlockedReason: string | null;
 }
 
 /** Master render / export settings modal for the editor. */
@@ -57,6 +62,9 @@ export function ExportModal({
   setExportSizeMb,
   handleTriggerExport,
   handleCancelRender,
+  exportWhere,
+  setExportWhere,
+  deviceBlockedReason,
 }: ExportModalProps) {
   // Hooks must run on every render, so they come before the early return below.
   const [customSize, setCustomSize] = useState("");
@@ -289,6 +297,48 @@ export function ExportModal({
                   told before rendering starts.
                 </p>
               )}
+            </div>
+
+            {/* Where to export */}
+            <div>
+              <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                Where to export
+              </label>
+              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Where to export">
+                {([
+                  { id: "server", label: "OmniCut server", sub: "Works for every edit" },
+                  { id: "device", label: "This device", sub: "New: faster for simple edits" },
+                ] as const).map((opt) => {
+                  const blocked = opt.id === "device" && deviceBlockedReason !== null;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={exportWhere === opt.id}
+                      disabled={blocked}
+                      onClick={() => setExportWhere(opt.id)}
+                      className={`p-2 rounded-xl border text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                        exportWhere === opt.id
+                          ? "bg-indigo-600/20 border-indigo-500 text-white"
+                          : "bg-[#141724] border-slate-800 text-slate-400 hover:border-slate-700"
+                      }`}
+                    >
+                      <p className="font-bold text-xs">{opt.label}</p>
+                      <p className="text-[10px] text-slate-500">{opt.sub}</p>
+                    </button>
+                  );
+                })}
+              </div>
+              {deviceBlockedReason !== null ? (
+                <p className="text-[10px] text-slate-400 mt-1.5">This device can't export this edit: {deviceBlockedReason}</p>
+              ) : exportWhere === "device" ? (
+                <p className="text-[10px] text-slate-400 mt-1.5">
+                  Your device makes the video and saves it here, so nothing is uploaded. Keep this screen open
+                  while it works. Quality is matched to your original clips, and the sound is kept as recorded.
+                  If anything goes wrong, the server takes over.
+                </p>
+              ) : null}
             </div>
 
             <div className="flex gap-2 pt-2">
