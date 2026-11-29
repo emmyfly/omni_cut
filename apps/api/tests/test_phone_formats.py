@@ -4,7 +4,9 @@ Video formats phones and messaging apps commonly produce must upload, and must p
 Many Android phones and WhatsApp save .3gp files, often with AMR sound, which browsers cannot play;
 those need the preview copy (proxy) even when the picture is browser-friendly H.264.
 """
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from httpx import AsyncClient, ASGITransport
@@ -24,8 +26,16 @@ def _make(path, audio_args, extra=()):
     return path
 
 
-AMR = ["-c:a", "libopencore_amrnb", "-ar", "8000", "-ac", "1", "-b:a", "12.2k"]
 AAC = ["-c:a", "aac"]
+
+# A real H.264 + AMR-NB .3gp (2 s, 35 KB). Committed because many ffmpeg builds (CI's included) can decode
+# AMR but cannot encode it; the server only ever needs to decode it.
+AMR_FIXTURE = Path(__file__).parent / "fixtures" / "whatsapp_h264_amr.3gp"
+
+
+def _amr_3gp(path):
+    shutil.copy(AMR_FIXTURE, path)
+    return path
 
 
 @pytest.mark.asyncio
@@ -45,7 +55,7 @@ async def test_phone_video_types_are_accepted_for_upload(file_name, mime):
 
 
 def test_a_3gp_with_amr_sound_still_gets_a_browser_playable_preview(tmp_path):
-    info = FFmpegEngine.inspect(str(_make(tmp_path / "a.3gp", AMR)))
+    info = FFmpegEngine.inspect(str(_amr_3gp(tmp_path / "a.3gp")))
     assert info["video_codec"] == "h264" and info["audio_codec"] == "amr_nb"
     assert not browser_can_play_directly(info)
 
@@ -63,7 +73,7 @@ def test_an_mp4_with_sound_browsers_cannot_play_gets_a_preview(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_whatsapp_style_3gp_uploads_and_is_ready_with_sound(tmp_path):
-    path = _make(tmp_path / "VID-WA0002.3gp", AMR)
+    path = _amr_3gp(tmp_path / "VID-WA0002.3gp")
     data = path.read_bytes()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         project_id = (await c.post("/api/v1/projects", json={"title": "WhatsApp clip"})).json()["id"]
