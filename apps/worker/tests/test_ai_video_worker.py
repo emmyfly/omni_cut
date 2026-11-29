@@ -398,7 +398,8 @@ async def test_cancellation_during_processing(worker_db_session):
     await session.commit()
     gen_id = gen.id
 
-    slow_mock = MockAIVideoProvider(default_polls_to_complete=10)
+    # Plenty of polls (50 x 0.08 s) so the cancellation below lands while the worker is still polling
+    slow_mock = MockAIVideoProvider(default_polls_to_complete=50)
 
     # Launch task in background coroutine
     task = asyncio.create_task(
@@ -410,14 +411,22 @@ async def test_cancellation_during_processing(worker_db_session):
         )
     )
 
-    # Wait for job to reach SUBMITTED/PROCESSING
-    await asyncio.sleep(0.04)
+    # Wait until the worker is really polling. A fixed sleep was flaky on slow CI: the cancel could land
+    # inside the worker's SUBMITTED -> PROCESSING read-modify-write and be overwritten, because SQLite
+    # (unlike Postgres) ignores the worker's FOR UPDATE row lock.
+    stmt = select(AIVideoGeneration).where(AIVideoGeneration.id == gen_id)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5.0
+    while True:
+        session.expire_all()
+        rec = (await session.execute(stmt)).scalars().first()
+        if rec.status == GenerationStatus.PROCESSING.value:
+            break
+        assert loop.time() < deadline, f"worker never reached PROCESSING (status {rec.status})"
+        assert not task.done(), "worker finished before it was cancelled"
+        await asyncio.sleep(0.01)
 
     # Update DB status to CANCELLED externally (as if from user API request)
-    stmt = select(AIVideoGeneration).where(AIVideoGeneration.id == gen_id)
-    db_res = await session.execute(stmt)
-    rec = db_res.scalars().first()
-    await session.refresh(rec)
     rec.status = GenerationStatus.CANCELLED.value
     await session.commit()
 
