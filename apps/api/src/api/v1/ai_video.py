@@ -45,6 +45,8 @@ from apps.api.src.core.security import get_current_user, is_admin
 from apps.api.src.core.rate_limit import rate_limit_ai_video
 from apps.api.src.core.config import settings
 from apps.worker.src.tasks.video_gen import generate_ai_video_task
+from apps.worker.src.config import worker_settings
+from apps.api.src.services.worker_presence import worker_available
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +203,9 @@ async def generate_text_to_video(
 
     if created:
         try:
+            if not await worker_available(worker_settings.QUEUE_VIDEO_GEN):
+                # Queueing would "succeed" and the job would sit in QUEUED forever
+                raise RuntimeError("no worker is consuming the video generation queue")
             generate_ai_video_task.delay(generation_id=str(generation.id))
             logger.info("Dispatched generation task for job %s", generation.id)
         except Exception as exc:
@@ -301,6 +306,9 @@ async def generate_image_to_video(
 
     if created:
         try:
+            if not await worker_available(worker_settings.QUEUE_VIDEO_GEN):
+                # Queueing would "succeed" and the job would sit in QUEUED forever
+                raise RuntimeError("no worker is consuming the video generation queue")
             generate_ai_video_task.delay(generation_id=str(generation.id))
             logger.info("Dispatched generation task for image-to-video job %s", generation.id)
         except Exception as exc:

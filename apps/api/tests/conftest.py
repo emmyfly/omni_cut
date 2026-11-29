@@ -60,6 +60,17 @@ def _reset_rate_limiters():
 
 
 @pytest.fixture(autouse=True)
+def _workers_present_by_default():
+    """Tests that queue work assume a worker is listening; tests of the no-worker case override _probe."""
+    from unittest.mock import AsyncMock, patch
+    from apps.api.src.services import worker_presence
+    worker_presence.reset_worker_presence_cache()
+    with patch.object(worker_presence, "_probe", AsyncMock(return_value=True)):
+        yield
+    worker_presence.reset_worker_presence_cache()
+
+
+@pytest.fixture(autouse=True)
 def _reset_storage_cache():
     from apps.api.src.services.storage_service import reset_storage_cache
     reset_storage_cache()

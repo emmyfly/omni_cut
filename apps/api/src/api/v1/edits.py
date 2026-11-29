@@ -474,7 +474,11 @@ async def submit_render_job(
 
     # Dispatch to Celery worker with graceful BackgroundTasks fallback
     from apps.api.src.services.job_recovery import mark_runner, RUNNER_INLINE, RUNNER_CELERY
+    from apps.api.src.services.worker_presence import worker_available
+    from apps.worker.src.config import worker_settings
     try:
+        if not await worker_available(worker_settings.QUEUE_RENDER):
+            raise RuntimeError("no worker is consuming the render queue")
         render_timeline_task.delay(
             project_id=project.id,
             timeline_id=timeline_id,

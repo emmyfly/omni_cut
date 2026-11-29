@@ -170,13 +170,17 @@ async def dispatch_ingestion(asset: Asset, job: Job, db: AsyncSession) -> None:
 
     With ENABLE_CELERY the work is queued for a worker and the request returns while the
     asset is still "processing" (clients poll the asset until it is ready or failed).
-    If queueing is disabled or the broker is unreachable, ingestion runs in-process so
-    uploads keep working, at the cost of holding the request open.
+    If queueing is disabled, no worker is listening on the ingest queue, or the broker is
+    unreachable, ingestion runs in-process so uploads keep working, at the cost of holding
+    the request open.
     """
     from apps.worker.src.tasks.ingest import process_asset_pipeline, run_ingestion_sync
     from apps.api.src.services.job_recovery import mark_runner, RUNNER_INLINE, RUNNER_CELERY
 
-    if settings.ENABLE_CELERY:
+    from apps.api.src.services.worker_presence import worker_available
+    from apps.worker.src.config import worker_settings
+
+    if settings.ENABLE_CELERY and await worker_available(worker_settings.QUEUE_INGEST):
         try:
             process_asset_pipeline.apply_async(
                 args=[asset.id, job.id],
@@ -871,7 +875,11 @@ async def analyze_asset(
 
     # Dispatch to Celery worker with graceful BackgroundTasks fallback
     from apps.api.src.services.job_recovery import mark_runner, RUNNER_INLINE, RUNNER_CELERY
+    from apps.api.src.services.worker_presence import worker_available
+    from apps.worker.src.config import worker_settings
     try:
+        if not await worker_available(worker_settings.QUEUE_ANALYZE):
+            raise RuntimeError("no worker is consuming the analysis queue")
         analyze_media_task.delay(asset_id=asset.id, job_id=job_id)
         mark_runner(job, RUNNER_CELERY)
     except Exception as ex:
