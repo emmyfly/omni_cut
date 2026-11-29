@@ -433,6 +433,7 @@ export default function VideoEditorPage() {
 
       setActiveJobId(jobResp.job_id);
       setRenderStage("Job queued, waiting for worker...");
+      if (jobResp.notice) setToastMessage(jobResp.notice);
 
       // Poll job status until completed
       const pollInterval = setInterval(async () => {

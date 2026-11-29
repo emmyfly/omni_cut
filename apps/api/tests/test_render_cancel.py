@@ -238,15 +238,22 @@ async def test_a_job_without_a_recorded_export_still_cancels_the_projects_unfini
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("settings_in, expected_bytes", [({"target_size_mb": 8.0}, 8_000_000), ({}, None)])
-async def test_the_worker_passes_the_target_size_to_the_engine(monkeypatch, settings_in, expected_bytes):
+@pytest.mark.parametrize("settings_in, expected_bytes, expected_light", [
+    ({"target_size_mb": 8.0}, 8_000_000, False),
+    ({}, None, False),
+    ({"low_resource": True}, None, True),
+])
+async def test_the_worker_passes_size_and_light_mode_to_the_engine(monkeypatch, settings_in, expected_bytes,
+                                                                    expected_light):
     from conftest import TestingSessionLocal
     monkeypatch.setattr(render_module, "CANCEL_POLL_SECONDS", 0.1)
     monkeypatch.setattr(render_module, "get_storage_service", lambda: SlowStorage())
     seen = {}
 
-    def quick_render(*, timeline, asset_file_map, output_file_path, target_size_bytes=None, **kwargs):
+    def quick_render(*, timeline, asset_file_map, output_file_path, target_size_bytes=None, low_resource=False,
+                     **kwargs):
         seen["target_size_bytes"] = target_size_bytes
+        seen["low_resource"] = low_resource
         open(output_file_path, "wb").write(b"\x00" * 64)
         return {"width": 640, "height": 360, "duration": 1.0}
     monkeypatch.setattr(render_module.FFmpegRenderEngine, "render_timeline", staticmethod(quick_render))
@@ -257,3 +264,4 @@ async def test_the_worker_passes_the_target_size_to_the_engine(monkeypatch, sett
             project_id=project.id, timeline_id=timeline.id, export_id=export.id, job_id=job.id,
             export_settings=settings_in, session=session)
     assert seen["target_size_bytes"] == expected_bytes
+    assert seen["low_resource"] is expected_light

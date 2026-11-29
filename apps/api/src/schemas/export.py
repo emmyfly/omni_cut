@@ -20,6 +20,8 @@ class SubmitRenderJobRequest(BaseModel):
 
 
 class SubmitRenderJobResponse(BaseModel):
+    # Set when the export will differ from what was asked (e.g. capped at 720p without a worker)
+    notice: Optional[str] = None
     job_id: str
     export_id: str
     project_id: str

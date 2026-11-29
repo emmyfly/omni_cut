@@ -391,6 +391,15 @@ async def submit_render_job(
         except SizeBudgetError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
+    # Without an export worker the render runs on this (small) server: refuse what it cannot finish,
+    # and use the light settings below for the rest (see apps/worker/src/media/light_export.py).
+    from apps.api.src.services.worker_presence import worker_available
+    from apps.worker.src.config import worker_settings
+    from apps.worker.src.media import light_export
+    worker_up = await worker_available(worker_settings.QUEUE_RENDER)
+    if not worker_up and float(timeline_record.duration_seconds or 0) > light_export.MAX_SECONDS:
+        raise HTTPException(status_code=503, detail=light_export.too_long_message())
+
     # Dimensions based on aspect ratio preset
     width = payload.width
     height = payload.height
@@ -407,6 +416,13 @@ async def submit_render_job(
         elif payload.aspect_ratio == "16:9":
             width = width or 1920
             height = height or 1080
+
+    low_resource = not worker_up
+    if low_resource:
+        canvas = (timeline_record.tracks_data or {}).get("canvas") or {}
+        w = width or project.target_width or canvas.get("width") or 1920
+        h = height or project.target_height or canvas.get("height") or 1080
+        width, height = light_export.clamp_dimensions(int(w), int(h))
 
     # 2b. Deduplication check: Prevent duplicate jobs for identical timeline render
     active_stmt = (
@@ -470,14 +486,13 @@ async def submit_render_job(
         "enable_denoise": payload.enable_denoise,
         "selected_caption_track_id": payload.selected_caption_track_id,
         "target_size_mb": payload.target_size_mb,
+        "low_resource": low_resource,
     }
 
     # Dispatch to Celery worker with graceful BackgroundTasks fallback
     from apps.api.src.services.job_recovery import mark_runner, RUNNER_INLINE, RUNNER_CELERY
-    from apps.api.src.services.worker_presence import worker_available
-    from apps.worker.src.config import worker_settings
     try:
-        if not await worker_available(worker_settings.QUEUE_RENDER):
+        if not worker_up:
             raise RuntimeError("no worker is consuming the render queue")
         render_timeline_task.delay(
             project_id=project.id,
@@ -505,7 +520,9 @@ async def submit_render_job(
         export_id=export_id,
         project_id=project.id,
         status="queued",
-        message="Background render job queued successfully"
+        message="Background render job queued successfully",
+        notice=(f"The export worker is offline, so this export runs on the shared server at "
+                f"{width}x{height}. It may take a few minutes." if low_resource else None),
     )
 
 

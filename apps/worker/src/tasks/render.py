@@ -194,6 +194,7 @@ async def run_render_logic(
                     selected_caption_track_id=export_settings.get("selected_caption_track_id"),
                     target_size_bytes=(int(float(export_settings["target_size_mb"]) * 1_000_000)
                                        if export_settings.get("target_size_mb") else None),
+                    low_resource=bool(export_settings.get("low_resource", False)),
                     progress_callback=on_progress,
                     is_cancelled=cancel_event.is_set,
                 )

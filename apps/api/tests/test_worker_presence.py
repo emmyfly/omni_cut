@@ -160,3 +160,59 @@ async def test_ai_video_is_refused_and_the_quota_released_when_no_worker_listens
     async with TestingSessionLocal() as s:
         gens = (await s.execute(select(AIVideoGeneration).where(AIVideoGeneration.user_id == user.id))).scalars().all()
     assert [g.status for g in gens] == ["FAILED"]      # nothing left waiting in QUEUED
+
+
+# ---------------------------------------------------------------- exports without a worker: light, and limited
+async def _submit_render(make_user, user_tag, duration, body=None):
+    from apps.api.src.main import app
+    from apps.api.tests.test_render_jobs import _set_timeline_duration
+    headers, _, _ = await make_user(user_tag)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        project_id = (await c.post("/api/v1/projects", headers=headers,
+                                   json={"title": "P", "aspect_ratio": "16:9"})).json()["id"]
+        await _set_timeline_duration(project_id, duration)
+        with patch("apps.api.src.api.v1.edits.render_timeline_task.delay") as queued, \
+             patch("apps.api.src.api.v1.edits.run_render_logic", AsyncMock()) as inline:
+            res = await c.post("/api/v1/edits/render-jobs", headers=headers,
+                               json={"project_id": project_id, "aspect_ratio": "16:9", **(body or {})})
+    return res, queued, inline
+
+
+@pytest.mark.asyncio
+async def test_without_a_worker_a_1080p_export_runs_light_at_720p_and_says_so(no_workers, make_user):
+    res, queued, inline = await _submit_render(make_user, "light-720", 60.0, {"width": 1920, "height": 1080})
+    assert res.status_code == 200, res.text
+    queued.assert_not_called()
+    s = inline.call_args.kwargs["export_settings"]
+    assert (s["width"], s["height"]) == (1280, 720)
+    assert s["low_resource"] is True
+    assert "1280x720" in res.json()["notice"]
+
+
+@pytest.mark.asyncio
+async def test_without_a_worker_a_long_export_is_refused_before_any_work(no_workers, make_user):
+    from apps.worker.src.media.light_export import MAX_SECONDS
+    res, queued, inline = await _submit_render(make_user, "light-long", MAX_SECONDS + 1)
+    assert res.status_code == 503
+    assert "export worker" in res.json()["detail"]
+    queued.assert_not_called()
+    inline.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_without_a_worker_an_export_at_the_limit_still_runs(no_workers, make_user):
+    from apps.worker.src.media.light_export import MAX_SECONDS
+    res, _, inline = await _submit_render(make_user, "light-edge", MAX_SECONDS)
+    assert res.status_code == 200, res.text
+    inline.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_with_a_worker_exports_are_unchanged(make_user):
+    res, queued, inline = await _submit_render(make_user, "worker-hd", 600.0, {"width": 1920, "height": 1080})
+    assert res.status_code == 200, res.text
+    inline.assert_not_awaited()
+    s = queued.call_args.kwargs["export_settings"]
+    assert (s["width"], s["height"]) == (1920, 1080)
+    assert s["low_resource"] is False
+    assert res.json()["notice"] is None

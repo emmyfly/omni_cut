@@ -489,6 +489,7 @@ export interface SubmitRenderJobResponse {
   project_id: string;
   status: string;
   message: string;
+  notice?: string | null;
 }
 
 export interface RenderJobStatusResponse {

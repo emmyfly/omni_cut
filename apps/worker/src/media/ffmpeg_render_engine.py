@@ -11,6 +11,7 @@ from apps.worker.src.media.ffmpeg_builder import FFmpegError, FFmpegEngine
 from apps.worker.src.media.errors import FFmpegTimeout, ProcessCancelled
 from apps.worker.src.media.process_runner import stream_process
 from apps.worker.src.media.caption_exporter import CaptionExporter
+from apps.worker.src.media import light_export
 from apps.worker.src.media.size_budget import plan_size_budget, SizeBudgetError, MIN_VIDEO_KBPS
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,7 @@ class FFmpegRenderEngine:
         enable_denoise: bool = False,
         selected_caption_track_id: Optional[str] = None,
         target_size_bytes: Optional[int] = None,
+        low_resource: bool = False,
         progress_callback: Optional[Callable[[int, str], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None
     ) -> Dict[str, Any]:
@@ -176,6 +178,8 @@ class FFmpegRenderEngine:
 
         input_args: List[str] = []
         for asset_id in unique_asset_ids:
+            if low_resource:
+                input_args.extend(light_export.decoder_args())
             input_args.extend(["-i", asset_file_map[asset_id]])
 
         asset_to_input_idx = {aid: idx for idx, aid in enumerate(unique_asset_ids)}
@@ -390,8 +394,17 @@ class FFmpegRenderEngine:
         filter_graph_str = ";\n".join(filter_complex_parts)
 
         # Build FFmpeg command. Everything up to the encoder settings is shared by every pass.
+        if low_resource:
+            # See media/light_export.py: keeps FFmpeg within a small server's memory and CPU
+            target_preset = light_export.light_preset(target_preset)
+            encoder_threads = ["-threads", str(light_export.ENCODER_THREADS),
+                               "-x264-params", f"rc-lookahead={light_export.LOOKAHEAD_FRAMES}"]
+            global_args = ["-filter_complex_threads", "1"]
+        else:
+            encoder_threads = ["-threads", str(min(4, os.cpu_count() or 4))]
+            global_args = []
         base_cmd = [
-            "ffmpeg", "-y",
+            "ffmpeg", "-y", *global_args,
             *input_args,
             "-filter_complex", filter_graph_str,
             "-map", f"[{final_video_label}]",
@@ -399,7 +412,7 @@ class FFmpegRenderEngine:
             "-t", f"{total_duration:.3f}",
             "-c:v", "libx264",
             "-preset", target_preset,
-            "-threads", str(min(4, os.cpu_count() or 4)),
+            *encoder_threads,
             "-r", str(fps),
             "-c:a", "aac",
         ]
